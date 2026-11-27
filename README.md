@@ -9,10 +9,15 @@ Full-stack healthcare system: **Django REST Framework** backend + **Next.js** fr
 ```bash
 cd frontend
 npm install
-npm run dev
+API_PROXY_TARGET=http://127.0.0.1:8001 npm run dev
 ```
 
 → http://localhost:3001
+
+`API_PROXY_TARGET` tells the Next dev server where to forward `/api/*`; the
+host default above assumes the backend is published on port 8001. Inside Docker
+Compose the frontend already defaults to `http://emr-backend-local:8001`, so
+plain `npm run dev` there needs no extra variable.
 
 ### Backend
 
