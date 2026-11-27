@@ -3,13 +3,12 @@ from __future__ import annotations
 
 from datetime import date
 
-from django.db.models import DateField, OuterRef, Q, Subquery
+from django.db.models import Count, DateField, OuterRef, Q, Subquery
 
 from common.report_period import inclusive_date_bounds
 from laboratory.models import LabOrder
 from patients.models import Patient
 from reports.attendance_statistics import (
-    distinct_patient_gender_counts_for_filter,
     mr_categorized_patients_q,
     mr_category_row_filters,
 )
@@ -39,6 +38,37 @@ def medical_exam_lab_orders_filter(period_start: date, period_end: date) -> Q:
     )
 
 
+def _distinct_patient_counts(
+    orders, filters, *, include_grand_total: bool = False
+) -> dict:
+    """Distinct male/female/total patients per filter, in one query.
+
+    The report used to call ``distinct_patient_gender_counts_for_filter`` once
+    per category, which meant three COUNT queries per row. Every row filter is
+    evaluated as a conditional aggregate instead.
+    """
+    aggregates = {}
+    for key, filt in filters:
+        aggregates[f"{key}_male"] = Count(
+            "patient", filter=filt & Q(patient__gender="male"), distinct=True
+        )
+        aggregates[f"{key}_female"] = Count(
+            "patient", filter=filt & Q(patient__gender="female"), distinct=True
+        )
+        aggregates[f"{key}_total"] = Count("patient", filter=filt, distinct=True)
+    if include_grand_total:
+        aggregates["grand_total"] = Count("patient", distinct=True)
+
+    counted = orders.aggregate(**aggregates)
+    result = {
+        key: (counted[f"{key}_male"], counted[f"{key}_female"], counted[f"{key}_total"])
+        for key, _ in filters
+    }
+    if include_grand_total:
+        result["grand_total"] = counted["grand_total"]
+    return result
+
+
 def build_lab_attendance_report(period_start: date, period_end: date, org_facility_id: int | None = None) -> dict:
     from common.report_period import filter_inclusive_date_range
 
@@ -50,14 +80,25 @@ def build_lab_attendance_report(period_start: date, period_end: date, org_facili
         history_orders, "ordered_at", period_start, period_end
     )
 
-    grand_total = lab_orders.values("patient").distinct().count()
+    # Category rows plus "Other" only touch patient fields, so they share one
+    # aggregate; the medical-exam filter joins tests/certificates and stays on
+    # its own query to keep that join fan-out isolated.
+    category_rows = mr_category_row_filters()
+    counts = _distinct_patient_counts(
+        lab_orders,
+        [(f"cat{sn}", filt) for sn, _label, filt in category_rows]
+        + [("other", ~mr_categorized_patients_q())],
+        include_grand_total=True,
+    )
+    grand_total = counts["grand_total"]
+
     data = []
     total_male = total_female = 0
     officers_total = staff_total = 0
     total_non_employee = 0
 
-    for sn, label, filt in mr_category_row_filters():
-        male, female, total = distinct_patient_gender_counts_for_filter(lab_orders, filt)
+    for sn, label, _filt in category_rows:
+        male, female, total = counts[f"cat{sn}"]
         total_male += male
         total_female += female
         if sn <= 2:
@@ -76,9 +117,7 @@ def build_lab_attendance_report(period_start: date, period_end: date, org_facili
             }
         )
 
-    other_male, other_female, other_total = distinct_patient_gender_counts_for_filter(
-        lab_orders, ~mr_categorized_patients_q()
-    )
+    other_male, other_female, other_total = counts["other"]
     if other_total > 0:
         total_male += other_male
         total_female += other_female
@@ -94,12 +133,10 @@ def build_lab_attendance_report(period_start: date, period_end: date, org_facili
             }
         )
 
-    medical_exam_orders = lab_orders.filter(
-        medical_exam_lab_orders_filter(period_start, period_end)
-    ).distinct()
-    med_male, med_female, med_total = distinct_patient_gender_counts_for_filter(
-        medical_exam_orders, Q()
-    )
+    med_male, med_female, med_total = _distinct_patient_counts(
+        lab_orders,
+        [("medical_exam", medical_exam_lab_orders_filter(period_start, period_end))],
+    )["medical_exam"]
     data.append(
         {
             "sn": len(data) + 1,
