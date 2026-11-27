@@ -6,10 +6,30 @@ from datetime import date
 
 from django.db.models import DateField, OuterRef, Subquery
 
-from common.order_location import order_location_clinic_name
+from common.order_location import location_clinic_name
 from patients.models import Patient
 from radiology.constants import LEGACY_OTHER_MODALITY_LABEL, OTHER_MODALITY_LABEL
 from radiology.models import RadiologyStudy
+
+
+def _study_location_from_values(
+    *,
+    order_location: str | None,
+    session_location: str | None,
+    visit_location: str | None,
+    processing_clinic: str | None,
+    legacy_clinic: str | None,
+) -> str:
+    """Resolve the clinic/location label from primitive order fields."""
+    name = order_location or session_location or visit_location
+    if name and name.strip():
+        return name.strip()
+    if (processing_clinic or "").strip():
+        return processing_clinic.strip()
+    legacy = (legacy_clinic or "").strip()
+    if legacy:
+        return legacy
+    return "Unspecified"
 
 
 def _study_location(study: RadiologyStudy) -> str:
@@ -17,31 +37,34 @@ def _study_location(study: RadiologyStudy) -> str:
     order = study.order
     if order is None:
         return "Unspecified"
-    name = order_location_clinic_name(order)
-    if name and name.strip():
-        return name.strip()
+    session = getattr(order, "consultation_session", None)
     processing = getattr(order, "processing_clinic", None)
-    if processing is not None and (processing.name or "").strip():
-        return processing.name.strip()
-    legacy = (getattr(order, "clinic", None) or "").strip()
-    if legacy:
-        return legacy
-    return "Unspecified"
+    return _study_location_from_values(
+        order_location=location_clinic_name(order),
+        session_location=location_clinic_name(session),
+        visit_location=location_clinic_name(getattr(order, "visit", None)),
+        processing_clinic=processing.name if processing is not None else None,
+        legacy_clinic=getattr(order, "clinic", None),
+    )
 
 
-def _study_modality(study: RadiologyStudy) -> str:
+def _modality_from_values(modality: str | None, procedure: str | None) -> str:
     """Report modality bucket — one row per modality + location, not per procedure."""
-    modality = (study.modality or "").strip()
+    modality = (modality or "").strip()
     if modality.lower() == LEGACY_OTHER_MODALITY_LABEL.lower():
         return OTHER_MODALITY_LABEL
     if modality.lower() == OTHER_MODALITY_LABEL.lower():
         return OTHER_MODALITY_LABEL
     if modality:
         return modality
-    procedure = (study.procedure or "").strip()
+    procedure = (procedure or "").strip()
     if procedure.lower() == LEGACY_OTHER_MODALITY_LABEL.lower():
         return OTHER_MODALITY_LABEL
     return procedure or "Unspecified"
+
+
+def _study_modality(study: RadiologyStudy) -> str:
+    return _modality_from_values(study.modality, study.procedure)
 
 
 def build_radiological_report(period_start: date, period_end: date, org_facility_id: int | None = None) -> dict:
@@ -62,16 +85,34 @@ def build_radiological_report(period_start: date, period_end: date, org_facility
     )
     total = studies.count()
 
+    # Read only the columns the buckets need; loading full studies plus their
+    # order/patient/clinic graph dominated this report's run time.
+    study_rows = studies.values(
+        "modality",
+        "procedure",
+        "order__location_clinic__name",
+        "order__consultation_session__location_clinic__name",
+        "order__visit__location_clinic__name",
+        "order__processing_clinic__name",
+        "order__clinic",
+        "order__patient__gender",
+    )
+
     buckets: dict[tuple[str, str], dict[str, int]] = defaultdict(
         lambda: {"count": 0, "male": 0, "female": 0}
     )
-    for study in studies.iterator():
-        modality = _study_modality(study)
-        location = _study_location(study)
+    for study in study_rows.iterator():
+        modality = _modality_from_values(study["modality"], study["procedure"])
+        location = _study_location_from_values(
+            order_location=study["order__location_clinic__name"],
+            session_location=study["order__consultation_session__location_clinic__name"],
+            visit_location=study["order__visit__location_clinic__name"],
+            processing_clinic=study["order__processing_clinic__name"],
+            legacy_clinic=study["order__clinic"],
+        )
         key = (modality, location)
         buckets[key]["count"] += 1
-        patient = study.order.patient if study.order else None
-        gender = getattr(patient, "gender", None)
+        gender = study["order__patient__gender"]
         if gender == "male":
             buckets[key]["male"] += 1
         elif gender == "female":

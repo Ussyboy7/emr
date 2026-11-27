@@ -55,22 +55,28 @@ def get_active_clinic_rows() -> list[dict[str, str]]:
     return [{"key": r.name, "label": r.name} for r in rows]
 
 
-def patient_category_bucket(patient: Patient) -> str | None:
-    if patient.category == "employee":
-        et = (patient.employee_type or "").lower()
-        if "officer" in et:
+def _category_bucket_from_values(
+    category: str | None, employee_type: str | None, dependent_type: str | None
+) -> str | None:
+    if category == "employee":
+        if "officer" in (employee_type or "").lower():
             return "officers"
         return "staff"
-    if patient.category == "dependent":
-        dt = (patient.dependent_type or "").lower()
-        if "retiree" in dt:
+    if category == "dependent":
+        if "retiree" in (dependent_type or "").lower():
             return "retiree_dependents"
         return "employee_dependants"
-    if patient.category == "retiree":
+    if category == "retiree":
         return "retirees"
-    if patient.category == "nonnpa":
+    if category == "nonnpa":
         return "non_npa"
     return None
+
+
+def patient_category_bucket(patient: Patient) -> str | None:
+    return _category_bucket_from_values(
+        patient.category, patient.employee_type, patient.dependent_type
+    )
 
 
 def mr_category_row_filters() -> list[tuple[int, str, Q]]:
@@ -120,11 +126,15 @@ def distinct_patient_gender_counts_for_filter(base_qs, filt: Q) -> tuple[int, in
     return male, female, total
 
 
-def patient_gender_key(patient: Patient) -> str | None:
-    g = (patient.gender or "").strip().lower()
+def _gender_from_value(gender: str | None) -> str | None:
+    g = (gender or "").strip().lower()
     if g in GENDERS:
         return g
     return None
+
+
+def patient_gender_key(patient: Patient) -> str | None:
+    return _gender_from_value(patient.gender)
 
 
 def attendable_visits_queryset(org_clinic_id: int | None = None):
@@ -138,19 +148,25 @@ def attendable_visits_queryset(org_clinic_id: int | None = None):
     return qs
 
 
-def clinics_for_visit(visit: Visit) -> list[str]:
-    completed = visit.completed_clinics or []
+def _clinics_from_values(
+    completed_clinics: list | None, clinics: list | None, clinic: str | None
+) -> list[str]:
+    completed = completed_clinics or []
     if completed:
         names = [normalize_clinic_name(str(c)) for c in completed if c]
     else:
-        raw = visit.clinics or []
+        raw = clinics or []
         if raw:
             names = [normalize_clinic_name(str(c)) for c in raw if c]
-        elif visit.clinic:
-            names = [normalize_clinic_name(visit.clinic)]
+        elif clinic:
+            names = [normalize_clinic_name(clinic)]
         else:
             names = []
     return [n for n in names if n]
+
+
+def clinics_for_visit(visit: Visit) -> list[str]:
+    return _clinics_from_values(visit.completed_clinics, visit.clinics, visit.clinic)
 
 
 def _empty_category_cells() -> dict[str, dict[str, int]]:
@@ -241,19 +257,38 @@ def build_attendance_statistics(
     weekend_store = _empty_clinic_store(metric)
     weekend_visits_counted: set[int] = set()
 
-    visits = attendable_visits_queryset(org_clinic_id=org_clinic_id).filter(
-        date__gte=start_date,
-        date__lte=end_date,
+    # Only the handful of columns the loop reads; building Visit/Patient
+    # instances for every row dominated this report's run time.
+    visits = (
+        attendable_visits_queryset(org_clinic_id=org_clinic_id)
+        .filter(date__gte=start_date, date__lte=end_date)
+        .values(
+            "id",
+            "date",
+            "clinic",
+            "clinics",
+            "completed_clinics",
+            "patient_id",
+            "patient__category",
+            "patient__employee_type",
+            "patient__dependent_type",
+            "patient__gender",
+        )
     )
 
     for visit in visits.iterator(chunk_size=500):
-        patient = visit.patient
-        bucket = patient_category_bucket(patient)
-        gender = patient_gender_key(patient)
+        bucket = _category_bucket_from_values(
+            visit["patient__category"],
+            visit["patient__employee_type"],
+            visit["patient__dependent_type"],
+        )
+        gender = _gender_from_value(visit["patient__gender"])
         if not bucket or not gender:
             continue
 
-        clinic_names = clinics_for_visit(visit)
+        clinic_names = _clinics_from_values(
+            visit["completed_clinics"], visit["clinics"], visit["clinic"]
+        )
         for clinic_name in clinic_names:
             if clinic_name not in active_names:
                 continue
@@ -263,24 +298,24 @@ def build_attendance_statistics(
                 clinic_stores[clinic_name],
                 bucket,
                 gender,
-                patient.id,
+                visit["patient_id"],
                 metric,
             )
 
         if clinic_filter:
             continue
 
-        is_weekend = visit.date.weekday() >= 5
+        is_weekend = visit["date"].weekday() >= 5
         if is_weekend:
             if metric == "distinct_patients":
-                _increment(weekend_store, bucket, gender, patient.id, metric)
-            elif visit.id not in weekend_visits_counted:
-                weekend_visits_counted.add(visit.id)
+                _increment(weekend_store, bucket, gender, visit["patient_id"], metric)
+            elif visit["id"] not in weekend_visits_counted:
+                weekend_visits_counted.add(visit["id"])
                 _increment(
                     weekend_store,
                     bucket,
                     gender,
-                    patient.id,
+                    visit["patient_id"],
                     metric,
                 )
 
