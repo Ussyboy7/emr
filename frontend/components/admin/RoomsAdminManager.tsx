@@ -61,6 +61,23 @@ function toApiRoomType(label: string): 'consultation' | 'procedure' | 'emergency
   return 'consultation';
 }
 
+function mapRoom(api: ApiRoom, clinicLabel: string): Room {
+  const s = (api.status || 'active').toLowerCase();
+  return {
+    id: api.id,
+    name: api.name || '',
+    type: displayRoomType(api.room_type),
+    room_number: api.room_number || '',
+    location: clinicLabel,
+    floor: api.floor || '',
+    specialty: api.specialty || '',
+    capacity: api.capacity ?? 8,
+    status: s === 'active' ? 'Active' : s === 'inactive' ? 'Inactive' : 'Maintenance',
+    assignedDoctor: '',
+    description: '',
+  };
+}
+
 export interface RoomsAdminManagerHandle {
   openCreate: () => void;
 }
@@ -78,7 +95,7 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
   const { names: opdClinicNames } = useOutpatientClinicTypes();
   const { locations: locationOptions } = useLocationOptions({ includeAll: true });
   const { activeClinicId } = useClinic();
-  const [rooms, setRooms] = useState<Room[]>([]);
+  const [apiRooms, setApiRooms] = useState<ApiRoom[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,6 +124,20 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
     label: loc.label,
   })), [locationOptions]);
 
+  // Facility labels are derived here so the list request does not depend on
+  // clinicOptions: those load in parallel and previously re-ran the fetch
+  // (and its spinner) once they arrived.
+  const rooms = useMemo(
+    () =>
+      apiRooms.map(r =>
+        mapRoom(
+          r,
+          clinicOptions.find(o => o.value === String(r.location_clinic))?.label || r.location || '',
+        ),
+      ),
+    [apiRooms, clinicOptions],
+  );
+
   const fetchRooms = useCallback(async () => {
     try {
       setLoading(true);
@@ -119,19 +150,16 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
       if (typeFilter !== 'all') params.room_type = typeFilter;
       if (locationFilter !== 'all') params.location_clinic = locationFilter;
       const res = await roomService.getRooms(params);
-      const mapped = (res.results || []).map((r: ApiRoom) => {
-        const clinicLabel = clinicOptions.find(o => String(o.value) === String(r.location_clinic))?.label || r.location || '';
-        return mapRoom(r, clinicLabel);
-      });
-      setRooms(mapped);
-      setTotalCount(typeof res.count === 'number' ? res.count : mapped.length);
+      const rows = res.results || [];
+      setApiRooms(rows);
+      setTotalCount(typeof res.count === 'number' ? res.count : rows.length);
     } catch (err: any) {
       if (onAuthError?.(err) || isAuthenticationError(err)) return;
       setError(err.message || 'Failed to load rooms');
     } finally {
       setLoading(false);
     }
-  }, [currentPage, itemsPerPage, debouncedSearch, statusFilter, typeFilter, locationFilter, clinicOptions, onAuthError]);
+  }, [currentPage, itemsPerPage, debouncedSearch, statusFilter, typeFilter, locationFilter, onAuthError]);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -152,23 +180,6 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
   useEffect(() => { fetchRooms(); }, [fetchRooms, refreshToken]);
   useEffect(() => { fetchStats(); }, [fetchStats]);
   useEffect(() => { setCurrentPage(1); }, [debouncedSearch, statusFilter, typeFilter, locationFilter]);
-
-  function mapRoom(api: ApiRoom, clinicLabel: string): Room {
-    const s = (api.status || 'active').toLowerCase();
-    return {
-      id: api.id,
-      name: api.name || '',
-      type: displayRoomType(api.room_type),
-      room_number: api.room_number || '',
-      location: clinicLabel,
-      floor: api.floor || '',
-      specialty: api.specialty || '',
-      capacity: api.capacity ?? 8,
-      status: s === 'active' ? 'Active' : s === 'inactive' ? 'Inactive' : 'Maintenance',
-      assignedDoctor: '',
-      description: '',
-    };
-  }
 
   async function handleSave(isEdit: boolean) {
     const errors: Record<string, string> = {};
