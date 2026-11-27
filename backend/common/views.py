@@ -330,20 +330,25 @@ class SystemMetricsView(views.APIView):
                 sources['errorRate'] = 'live'
 
             # Media storage — cumulative MEDIA_ROOT usage on disk.
+            # Walking the whole media tree is expensive; cache the snapshot so
+            # dashboard polls and the admin dashboard do not rescan every call.
             try:
-                media_path = settings.MEDIA_ROOT
-                if media_path and os.path.exists(media_path):
-                    total_size = 0
-                    for dirpath, _dirnames, filenames in os.walk(media_path):
-                        for filename in filenames:
-                            filepath = os.path.join(dirpath, filename)
-                            try:
-                                total_size += os.path.getsize(filepath)
-                            except OSError:
-                                continue
-                    media_gb = round(total_size / (1024 ** 3), 2)
-                else:
-                    media_gb = 0.0
+                media_gb = cache.get('media_storage_gb', None)
+                if media_gb is None:
+                    media_path = settings.MEDIA_ROOT
+                    if media_path and os.path.exists(media_path):
+                        total_size = 0
+                        for dirpath, _dirnames, filenames in os.walk(media_path):
+                            for filename in filenames:
+                                filepath = os.path.join(dirpath, filename)
+                                try:
+                                    total_size += os.path.getsize(filepath)
+                                except OSError:
+                                    continue
+                        media_gb = round(total_size / (1024 ** 3), 2)
+                    else:
+                        media_gb = 0.0
+                    cache.set('media_storage_gb', media_gb, timeout=5 * 60)
                 metrics['mediaStorageGb'] = media_gb
                 sources['mediaStorageGb'] = 'live'
             except Exception:

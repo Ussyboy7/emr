@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from django.db.models import Count, Q
+from django.db.models import Count
 from django.utils import timezone
 
 from accounts.models import User
@@ -14,6 +14,7 @@ from common.cache_helpers import cache_get_or_set
 from common.views import _collect_system_health
 from consultation.models import ConsultationRoom, ConsultationSession
 from organization.models import Clinic
+from patients.models import Visit
 from permissions.models import Role
 
 
@@ -61,7 +62,7 @@ def _relative_time(ts) -> str:
 
 
 def build_admin_dashboard_stats(metrics_payload: dict | None = None) -> dict:
-    cache_key = "admin_dashboard_stats:v1"
+    cache_key = "admin_dashboard_stats:v2"
 
     def _build() -> dict:
         user_qs = User.objects.all()
@@ -142,32 +143,37 @@ def build_admin_dashboard_stats(metrics_payload: dict | None = None) -> dict:
             system_health = []
 
         window_start = timezone.now().date() - timedelta(days=30)
-        clinic_status = list(
-            Clinic.objects.annotate(
-                patient_count=Count(
-                    "visits__patient",
-                    filter=Q(visits__date__gte=window_start),
-                    distinct=True,
-                ),
-                doctor_count=Count(
-                    "consultation_rooms__sessions__doctor",
-                    filter=Q(
-                        consultation_rooms__sessions__doctor__is_active=True,
-                        consultation_rooms__sessions__started_at__gte=timezone.now()
-                        - timedelta(days=30),
-                    ),
-                    distinct=True,
-                ),
-            ).values("name", "is_active", "patient_count", "doctor_count")
+        # Aggregate per clinic in two small grouped queries. Counting both
+        # dimensions in one multi-join aggregate fans out into a huge row set
+        # (clinics x visits x rooms x sessions) that has crashed Postgres, so
+        # keep the two counts independent and merge them here.
+        patient_counts = dict(
+            Visit.objects.filter(
+                date__gte=window_start,
+                location_clinic_id__isnull=False,
+            )
+            .values_list("location_clinic_id")
+            .annotate(count=Count("patient", distinct=True))
+            .values_list("location_clinic_id", "count")
+        )
+        doctor_counts = dict(
+            ConsultationSession.objects.filter(
+                started_at__gte=timezone.now() - timedelta(days=30),
+                doctor__is_active=True,
+                room__location_clinic_id__isnull=False,
+            )
+            .values_list("room__location_clinic_id")
+            .annotate(count=Count("doctor", distinct=True))
+            .values_list("room__location_clinic_id", "count")
         )
         clinic_rows = [
             {
-                "name": c["name"],
-                "status": "open" if c["is_active"] else "closed",
-                "patients": c["patient_count"] or 0,
-                "doctors": c["doctor_count"] or 0,
+                "name": clinic.name,
+                "status": "open" if clinic.is_active else "closed",
+                "patients": patient_counts.get(clinic.id, 0),
+                "doctors": doctor_counts.get(clinic.id, 0),
             }
-            for c in clinic_status
+            for clinic in Clinic.objects.only("id", "name", "is_active").order_by("name")
         ]
 
         metrics = metrics_payload or {}
