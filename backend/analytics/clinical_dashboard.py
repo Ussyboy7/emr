@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from django.db.models import Count, F, Min, Q
+from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Min, Q
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 
@@ -37,14 +37,21 @@ def _category_rows(visits_qs) -> tuple[list[dict[str, Any]], dict[str, int]]:
         ("non_npa", "Non-NPA", Q(patient__category="nonnpa")),
         ("retirees", "Retirees", Q(patient__category="retiree")),
     ]
+    # One query for every bucket/gender combination instead of 3 per bucket.
+    aggregates: dict[str, Any] = {}
+    for key, _label, filt in bucket_defs:
+        aggregates[f"{key}_male"] = Count("patient", filter=filt & Q(patient__gender="male"), distinct=True)
+        aggregates[f"{key}_female"] = Count("patient", filter=filt & Q(patient__gender="female"), distinct=True)
+        aggregates[f"{key}_total"] = Count("patient", filter=filt, distinct=True)
+    counted = visits_qs.aggregate(**aggregates)
+
     rows: list[dict[str, Any]] = []
     totals = {"male": 0, "female": 0, "total": 0}
 
-    for idx, (key, label, filt) in enumerate(bucket_defs, start=1):
-        qs = visits_qs.filter(filt)
-        male = qs.filter(patient__gender="male").values("patient").distinct().count()
-        female = qs.filter(patient__gender="female").values("patient").distinct().count()
-        total = qs.values("patient").distinct().count()
+    for idx, (key, label, _filt) in enumerate(bucket_defs, start=1):
+        male = counted[f"{key}_male"]
+        female = counted[f"{key}_female"]
+        total = counted[f"{key}_total"]
         totals["male"] += male
         totals["female"] += female
         totals["total"] += total
@@ -99,11 +106,16 @@ def _build_clinical_dashboard(
     completed_sessions = sessions.filter(status="completed")
     completed_count = completed_sessions.count()
 
-    durations = []
-    for s in completed_sessions.filter(ended_at__isnull=False).iterator():
-        if s.ended_at and s.started_at:
-            durations.append((s.ended_at - s.started_at).total_seconds() / 60)
-    avg_duration = round(sum(durations) / len(durations), 1) if durations else 0.0
+    duration_stats = completed_sessions.filter(ended_at__isnull=False).aggregate(
+        avg=Avg(
+            ExpressionWrapper(
+                F("ended_at") - F("started_at"),
+                output_field=DurationField(),
+            )
+        )
+    )
+    avg_minutes = duration_stats["avg"]
+    avg_duration = round(avg_minutes.total_seconds() / 60, 1) if avg_minutes else 0.0
     avg_wait = avg_duration  # best available proxy without queue timestamps
 
     lab_orders = scoped(
