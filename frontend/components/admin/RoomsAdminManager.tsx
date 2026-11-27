@@ -20,7 +20,6 @@ import {
   Loader2, Save, MapPin, Stethoscope, Users, Building2
 } from 'lucide-react';
 import { normalizeClinicName } from '@/lib/utils/clinic-utils';
-import { useLocationOptions } from '@/hooks/use-location-options';
 import { useOutpatientClinicTypes } from '@/hooks/use-outpatient-clinic-types';
 import { useClinic } from '@/hooks/use-clinic';
 import { MODAL_SIZES } from '@/components/ui/modal-sizes';
@@ -93,8 +92,7 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
   ({ showHeader = true, showStats, onAuthError }, ref) => {
   const showStatCards = showStats ?? showHeader;
   const { names: opdClinicNames } = useOutpatientClinicTypes();
-  const { locations: locationOptions } = useLocationOptions({ includeAll: true });
-  const { activeClinicId } = useClinic();
+  const { activeClinicId, allClinics } = useClinic();
   const [apiRooms, setApiRooms] = useState<ApiRoom[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -119,10 +117,17 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isSaving, setIsSaving] = useState(false);
 
-  const clinicOptions = useMemo(() => locationOptions.map(loc => ({
-    value: String(loc.id),
-    label: loc.label,
-  })), [locationOptions]);
+  // Reuse the shell's clinic list (ClinicProvider) instead of re-fetching
+  // facilities when this tab opens.
+  const clinicOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All Locations' },
+      ...allClinics
+        .filter(c => c.is_active !== false)
+        .map(c => ({ value: String(c.id), label: c.location ? `${c.name} • ${c.location}` : c.name })),
+    ],
+    [allClinics],
+  );
 
   // Facility labels are derived here so the list request does not depend on
   // clinicOptions: those load in parallel and previously re-ran the fetch

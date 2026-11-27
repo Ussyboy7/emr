@@ -13,10 +13,10 @@ import { useMedicalRecordsPageAuth } from "@/hooks/use-medical-records-page-auth
  * for direct linking, deep-linked notifications, and bookmarks.
  */
 export default function ReferralFacilitiesAdminPage() {
-  useMedicalRecordsPageAuth();
+  const { ready } = useMedicalRecordsPageAuth();
   return (
     <DashboardLayout>
-      <ReferralFacilitiesManager />
+      <ReferralFacilitiesManager ready={ready} />
     </DashboardLayout>
   );
 }

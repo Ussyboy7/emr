@@ -4,7 +4,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({
-  locations: [] as { value: string; label: string; id: number }[],
+  clinics: [] as { id: number; name: string; location?: string; is_active?: boolean }[],
 }));
 
 vi.mock('@/lib/services', () => ({
@@ -12,10 +12,9 @@ vi.mock('@/lib/services', () => ({
     getRooms: vi.fn(),
     getListStats: vi.fn(),
   },
-}));
-
-vi.mock('@/hooks/use-location-options', () => ({
-  useLocationOptions: () => ({ locations: state.locations, loading: false, error: null, refetch: vi.fn() }),
+  adminService: {
+    getClinics: vi.fn(),
+  },
 }));
 
 vi.mock('@/hooks/use-outpatient-clinic-types', () => ({
@@ -23,10 +22,10 @@ vi.mock('@/hooks/use-outpatient-clinic-types', () => ({
 }));
 
 vi.mock('@/hooks/use-clinic', () => ({
-  useClinic: () => ({ activeClinicId: null }),
+  useClinic: () => ({ activeClinicId: null, allClinics: state.clinics, loading: false }),
 }));
 
-import { roomService } from '@/lib/services';
+import { adminService, roomService } from '@/lib/services';
 import { RoomsAdminManager } from './RoomsAdminManager';
 
 const ROOM = {
@@ -47,26 +46,26 @@ const ROOM = {
 
 describe('RoomsAdminManager facility labels', () => {
   beforeEach(() => {
-    state.locations = [];
+    state.clinics = [];
     vi.mocked(roomService.getRooms).mockReset().mockResolvedValue({ results: [ROOM as never], count: 1 });
     vi.mocked(roomService.getListStats).mockReset().mockResolvedValue({ total: 1, active: 1, inactive: 0, maintenance: 0 });
+    vi.mocked(adminService.getClinics).mockReset();
   });
 
-  it('relabels rooms when facility options arrive without refetching the list', async () => {
+  it('relabels rooms from the shared clinic list without refetching rooms or facilities', async () => {
     const { rerender } = render(createElement(RoomsAdminManager));
 
     await waitFor(() => expect(screen.getByText('Consulting Room 1')).toBeTruthy());
     expect(roomService.getRooms).toHaveBeenCalledTimes(1);
 
-    // Facility options resolve after the rooms list, as they do on the page.
-    state.locations = [
-      { value: 'Bode Thomas Clinic', label: 'Bode Thomas Clinic • Bode Thomas, Surulere, Lagos', id: 1 },
-    ];
+    // The shell's clinic list resolves after the rooms list, as it does on the page.
+    state.clinics = [{ id: 1, name: 'Bode Thomas Clinic', location: 'Bode Thomas, Surulere, Lagos', is_active: true }];
     rerender(createElement(RoomsAdminManager));
 
     await waitFor(() =>
       expect(screen.getByText('Bode Thomas Clinic • Bode Thomas, Surulere, Lagos')).toBeTruthy(),
     );
     expect(roomService.getRooms).toHaveBeenCalledTimes(1);
+    expect(adminService.getClinics).not.toHaveBeenCalled();
   });
 });

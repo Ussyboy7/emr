@@ -124,6 +124,15 @@ interface ReferralFacilitiesManagerProps {
    * `true` for the standalone route.
    */
   showHeader?: boolean;
+  /**
+   * Auth readiness from a host page that already resolved the session. When
+   * omitted, the component hydrates it itself (standalone route).
+   */
+  ready?: boolean;
+}
+
+interface ReferralFacilitiesManagerBodyProps extends ReferralFacilitiesManagerProps {
+  ready: boolean;
 }
 
 /**
@@ -138,15 +147,14 @@ interface ReferralFacilitiesManagerProps {
  * The parent owns the page-level "Add facility" button when embedded —
  * it triggers the create dialog via the imperative handle exposed here.
  */
-export const ReferralFacilitiesManager = forwardRef<
+const ReferralFacilitiesManagerBody = forwardRef<
   ReferralFacilitiesManagerHandle,
-  ReferralFacilitiesManagerProps
->(function ReferralFacilitiesManager({ showHeader = true }, ref) {
+  ReferralFacilitiesManagerBodyProps
+>(function ReferralFacilitiesManagerBody({ showHeader = true, ready }, ref) {
   const [facilities, setFacilities] = useState<ReferralFacility[]>([]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<unknown | null>(null);
   useAuthRedirect(authError);
-  const { ready } = useAuthenticatedPage();
 
   const handleAuthError = useCallback((error: unknown): boolean => {
     if (isAuthenticationError(error)) {
@@ -702,4 +710,26 @@ export const ReferralFacilitiesManager = forwardRef<
       </Dialog>
     </div>
   );
+});
+
+const ReferralFacilitiesManagerWithAuth = forwardRef<
+  ReferralFacilitiesManagerHandle,
+  ReferralFacilitiesManagerProps
+>(function ReferralFacilitiesManagerWithAuth(props, ref) {
+  const { ready } = useAuthenticatedPage();
+  return <ReferralFacilitiesManagerBody {...props} ready={ready} ref={ref} />;
+});
+
+/**
+ * Referral facility catalog. Hosts that already resolved the session pass
+ * `ready` so the component does not hydrate `/auth/me` a second time.
+ */
+export const ReferralFacilitiesManager = forwardRef<
+  ReferralFacilitiesManagerHandle,
+  ReferralFacilitiesManagerProps
+>(function ReferralFacilitiesManager(props, ref) {
+  if (props.ready !== undefined) {
+    return <ReferralFacilitiesManagerBody {...props} ready={props.ready} ref={ref} />;
+  }
+  return <ReferralFacilitiesManagerWithAuth {...props} ref={ref} />;
 });

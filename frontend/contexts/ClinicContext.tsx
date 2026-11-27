@@ -9,6 +9,9 @@ export interface ClinicInfo {
   id: number;
   name: string;
   code?: string;
+  /** Facility address/area, for "Name • Address" option labels. */
+  location?: string;
+  is_active?: boolean;
 }
 
 interface ClinicContextType {
@@ -74,7 +77,7 @@ export function ClinicProvider({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
-    apiFetch<{ results: { id: number; name: string; code?: string }[] }>(
+    apiFetch<{ results: ClinicInfo[] }>(
       `/organization/clinics/?light=1&page_size=${MAX_LIST_PAGE_SIZE}`
     )
       .then((data) => {

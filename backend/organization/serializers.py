@@ -93,7 +93,9 @@ class ClinicLightSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Clinic
-        fields = ["id", "name", "code", "is_active"]
+        # ``location`` lets option labels keep the "Name • Address" form used by
+        # the admin rooms filters without a second, heavier clinics request.
+        fields = ["id", "name", "code", "is_active", "location"]
 
 
 class DepartmentSerializer(serializers.ModelSerializer):

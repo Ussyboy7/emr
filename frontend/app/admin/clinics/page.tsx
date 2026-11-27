@@ -1101,6 +1101,7 @@ export default function ClinicDepartmentPage() {
             <ReferralFacilitiesManager
               ref={referralFacilitiesRef}
               showHeader={false}
+              ready={ready}
             />
           </TabsContent>
         </Tabs>
