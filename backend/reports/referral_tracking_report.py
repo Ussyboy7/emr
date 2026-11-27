@@ -1,9 +1,8 @@
 """Referral volume and retainership hospital pivot for MR reports."""
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date
-
-from django.db.models import Q
 
 from consultation.models import Referral
 
@@ -55,33 +54,70 @@ def _facility_display_name(referral: Referral) -> str:
     return (referral.facility or "").strip() or "Unregistered facility"
 
 
+class _ReferralNewness:
+    """Classify referrals as new vs follow-up from a single history query.
+
+    ``_is_new_referral`` answered the same question with one query per row,
+    which dominated the report (~56 queries for a single month). This index
+    loads every non-cancelled earlier referral for the patients involved once
+    and then answers each row in memory.
+    """
+
+    def __init__(self, referrals, org_facility_id: int | None = None):
+        self._partner_times: dict[tuple[int, int], list] = defaultdict(list)
+        self._name_times: dict[tuple[int, str], list] = defaultdict(list)
+
+        patient_ids = {r.patient_id for r in referrals if r.patient_id is not None}
+        if not patient_ids:
+            return
+
+        history = Referral.objects.filter(patient_id__in=patient_ids)
+        if org_facility_id is not None:
+            history = history.filter(visit__location_clinic_id=org_facility_id)
+        rows = history.exclude(status__in=CANCELLED_STATUSES).values(
+            "patient_id",
+            "facility_partner_id",
+            "facility",
+            "facility_partner__name",
+            "referred_at",
+        )
+        for row in rows:
+            referred_at = row["referred_at"]
+            if referred_at is None:
+                continue
+            patient_id = row["patient_id"]
+            if row["facility_partner_id"]:
+                self._partner_times[(patient_id, row["facility_partner_id"])].append(referred_at)
+            facility_name = (row["facility"] or "").lower()
+            if facility_name:
+                self._name_times[(patient_id, facility_name)].append(referred_at)
+            partner_name = (row["facility_partner__name"] or "").lower()
+            if partner_name:
+                self._name_times[(patient_id, partner_name)].append(referred_at)
+
+        # Only the earliest earlier referral matters; keep the lists sorted so
+        # each classification is a single comparison.
+        for times in self._partner_times.values():
+            times.sort()
+        for times in self._name_times.values():
+            times.sort()
+
+    def is_new(self, referral: Referral) -> bool:
+        """True when no non-cancelled earlier referral matches patient + facility."""
+        if referral.patient_id is None:
+            return True
+        if referral.facility_partner_id:
+            times = self._partner_times.get((referral.patient_id, referral.facility_partner_id))
+            return not (times and times[0] < referral.referred_at)
+        if not (referral.facility or "").strip():
+            return True
+        times = self._name_times.get((referral.patient_id, (referral.facility or "").lower()))
+        return not (times and times[0] < referral.referred_at)
+
+
 def _is_new_referral(referral: Referral, org_facility_id: int | None = None) -> bool:
     """First referral for patient + registered facility before this row's date."""
-    if referral.patient_id is None:
-        return True
-    facility_filter = Q()
-    if org_facility_id is not None:
-        facility_filter = Q(visit__location_clinic_id=org_facility_id)
-    if referral.facility_partner_id:
-        earlier = Referral.objects.filter(
-            patient_id=referral.patient_id,
-            facility_partner_id=referral.facility_partner_id,
-            referred_at__lt=referral.referred_at,
-        ).filter(facility_filter)
-        return not earlier.exclude(status__in=CANCELLED_STATUSES).exists()
-    facility_name = (referral.facility or "").strip().lower()
-    if not facility_name:
-        return True
-    earlier = (
-        Referral.objects.filter(
-            patient_id=referral.patient_id,
-            referred_at__lt=referral.referred_at,
-        )
-        .filter(facility_filter)
-        .exclude(status__in=CANCELLED_STATUSES)
-        .filter(Q(facility__iexact=referral.facility) | Q(facility_partner__name__iexact=referral.facility))
-    )
-    return not earlier.exists()
+    return _ReferralNewness([referral], org_facility_id=org_facility_id).is_new(referral)
 
 
 def build_retainership_pivot(
@@ -103,12 +139,15 @@ def build_retainership_pivot(
     if org_facility_id is not None:
         referrals = referrals.filter(visit__location_clinic_id=org_facility_id)
 
+    referral_list = list(referrals)
+    newness = _ReferralNewness(referral_list, org_facility_id=org_facility_id)
+
     pivot: dict[str, dict[str, int]] = {}
-    for referral in referrals:
+    for referral in referral_list:
         name = _facility_display_name(referral)
         if name not in pivot:
             pivot[name] = {"new": 0, "follow_up": 0, "total": 0}
-        if _is_new_referral(referral, org_facility_id=org_facility_id):
+        if newness.is_new(referral):
             pivot[name]["new"] += 1
         else:
             pivot[name]["follow_up"] += 1
@@ -150,10 +189,15 @@ def build_referral_tracking_report(
     distinct_patients = referrals.values("patient").distinct().count()
     active = referrals.exclude(status__in=CANCELLED_STATUSES)
 
+    referral_list = list(referrals)
+    newness = _ReferralNewness(referral_list, org_facility_id=org_facility_id)
+
     new_count = 0
     follow_up_count = 0
-    for referral in active.iterator():
-        if _is_new_referral(referral, org_facility_id=org_facility_id):
+    for referral in referral_list:
+        if referral.status in CANCELLED_STATUSES:
+            continue
+        if newness.is_new(referral):
             new_count += 1
         else:
             follow_up_count += 1
@@ -194,7 +238,7 @@ def build_referral_tracking_report(
     retainership = build_retainership_pivot(period_start, period_end, org_facility_id=org_facility_id)
 
     rows = []
-    for referral in referrals[:500]:
+    for referral in referral_list[:500]:
         patient = referral.patient
         rows.append(
             {
@@ -214,7 +258,7 @@ def build_referral_tracking_report(
                 ),
                 "specialty": referral.specialty,
                 "facility": _facility_display_name(referral),
-                "is_new": _is_new_referral(referral, org_facility_id=org_facility_id),
+                "is_new": newness.is_new(referral),
                 "referred_at": referral.referred_at.isoformat() if referral.referred_at else None,
             }
         )
