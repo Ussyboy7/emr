@@ -8,6 +8,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from common.openapi import document_viewset
 from drf_spectacular.utils import extend_schema
+from django.db.models import Count
 from django.utils import timezone
 from datetime import timedelta
 
@@ -94,41 +95,25 @@ class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
         since = timezone.now() - timedelta(days=days)
         queryset = queryset.filter(created_at__gte=since)
         
+        def grouped_counts(field):
+            """Grouped counts in one query; zero counts are omitted."""
+            return {
+                row[field]: row['count']
+                for row in queryset.order_by().values(field).annotate(count=Count('id'))
+            }
+
         stats = {
             'total_actions': queryset.count(),
-            'by_action': {},
-            'by_module': {},
-            'by_severity': {},
-            'by_result': {},
+            'by_action': grouped_counts('action'),
+            'by_module': grouped_counts('module'),
+            'by_severity': grouped_counts('severity'),
+            'by_result': grouped_counts('result'),
             'recent_activity': ActivityLogSerializer(
                 queryset[:10],
                 many=True
             ).data,
         }
-        
-        # Count by action
-        for action, _ in ActivityLog.ACTION_CHOICES:
-            count = queryset.filter(action=action).count()
-            if count > 0:
-                stats['by_action'][action] = count
-        
-        # Count by module
-        modules = queryset.values_list('module', flat=True).distinct()
-        for module in modules:
-            stats['by_module'][module] = queryset.filter(module=module).count()
-        
-        # Count by severity
-        for severity, _ in ActivityLog.SEVERITY_CHOICES:
-            count = queryset.filter(severity=severity).count()
-            if count > 0:
-                stats['by_severity'][severity] = count
-        
-        # Count by result
-        for result, _ in ActivityLog.RESULT_CHOICES:
-            count = queryset.filter(result=result).count()
-            if count > 0:
-                stats['by_result'][result] = count
-        
+
         return Response(stats)
 
     @extend_schema(tags=["Audit"], summary="Distinct audit log modules")

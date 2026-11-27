@@ -94,11 +94,17 @@ class UserSerializer(serializers.ModelSerializer):
     @extend_schema_field(OpenApiTypes.BOOL)
     def get_multi_clinic_enabled(self, obj):
         from organization.models import SystemConfig
-        return SystemConfig.is_enabled('multi_clinic_enabled')
+
+        cached = getattr(self, '_multi_clinic_enabled', None)
+        if cached is None:
+            cached = SystemConfig.is_enabled('multi_clinic_enabled')
+            self._multi_clinic_enabled = cached
+        return cached
 
     @extend_schema_field({"type": "array", "items": {"type": "integer"}})
     def get_location_clinics(self, obj):
-        return list(obj.location_clinics.values_list('id', flat=True))
+        # Use the prefetch cache when present (list views) instead of re-querying.
+        return [clinic.id for clinic in obj.location_clinics.all()]
 
     @extend_schema_field({"type": "integer", "nullable": True})
     def get_active_clinic_id(self, obj):

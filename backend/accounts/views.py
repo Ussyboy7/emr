@@ -76,7 +76,10 @@ class UserViewSet(viewsets.ModelViewSet):
             Prefetch(
                 'user_roles',
                 queryset=UserRole.objects.select_related('role').filter(role__is_active=True).order_by('-assigned_at'),
-            )
+            ),
+            'location_clinics',
+            'departments_led',
+            'departments_deputied',
         )
 
         if not getattr(self.request, "user", None) or not self.request.user.is_authenticated:

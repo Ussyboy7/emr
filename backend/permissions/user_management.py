@@ -23,9 +23,25 @@ def managed_departments_qs(user):
     )
 
 
+def _prefetched_managed_departments(user):
+    """Return (led, deputied) active departments from the prefetch cache, if loaded."""
+    cache = getattr(user, "_prefetched_objects_cache", None) or {}
+    if "departments_led" not in cache or "departments_deputied" not in cache:
+        return None
+    led = [d for d in cache["departments_led"] if d.is_active]
+    deputied = [d for d in cache["departments_deputied"] if d.is_active]
+    return led, deputied
+
+
 def headed_departments_for_user(user) -> list[dict[str, int | str]]:
     """Departments the user manages (head or deputy) — for UI scoping."""
-    depts = list(managed_departments_qs(user).values("id", "name"))
+    prefetched = _prefetched_managed_departments(user) if user else None
+    if prefetched is not None:
+        led, deputied = prefetched
+        merged = {d.id: d.name for d in (*led, *deputied)}
+        depts = [{"id": pk, "name": name} for pk, name in sorted(merged.items(), key=lambda kv: kv[1])]
+    else:
+        depts = list(managed_departments_qs(user).values("id", "name"))
     from pharmacy.hod_store import get_pharmacy_department, user_is_pharmacy_hod
 
     if user_is_pharmacy_hod(user):
@@ -48,6 +64,10 @@ def manages_department(user) -> bool:
     """True when user is head or deputy of at least one active department."""
     if not user or not getattr(user, "is_authenticated", False):
         return False
+    prefetched = _prefetched_managed_departments(user)
+    if prefetched is not None:
+        led, deputied = prefetched
+        return bool(led or deputied)
     return managed_departments_qs(user).exists()
 
 
@@ -57,6 +77,10 @@ def is_department_deputy_only(user) -> bool:
         return False
     if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False):
         return False
+    prefetched = _prefetched_managed_departments(user)
+    if prefetched is not None:
+        led, deputied = prefetched
+        return bool(deputied) and not led
     has_deputy = user.departments_deputied.filter(is_active=True).exists()
     has_head = user.departments_led.filter(is_active=True).exists()
     return has_deputy and not has_head

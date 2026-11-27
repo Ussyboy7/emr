@@ -254,7 +254,7 @@ class MedicationViewSet(viewsets.ModelViewSet):
         if getattr(self, 'swagger_fake_view', False):
             return Medication.objects.none()
         
-        return Medication.objects.filter(is_active=True)
+        return Medication.objects.filter(is_active=True).select_related('generic')
 
     @extend_schema(tags=["Pharmacy"], summary="Resolve", description="Top medication match for a search term (interaction checks, substitutes).")
     @action(detail=False, methods=['get'], url_path='resolve')

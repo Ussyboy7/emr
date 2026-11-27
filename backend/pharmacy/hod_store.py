@@ -45,10 +45,14 @@ def user_is_pharmacy_hod(user) -> bool:
         return False
     if getattr(user, "is_superuser", False):
         return True
+    # Called several times per user while serializing; cache on the instance.
+    cached = getattr(user, "_is_pharmacy_hod_cached", None)
+    if cached is not None:
+        return cached
     dept = get_pharmacy_department()
-    if not dept or not dept.head_id:
-        return False
-    return dept.head_id == user.id
+    result = bool(dept and dept.head_id and dept.head_id == user.id)
+    user._is_pharmacy_hod_cached = result
+    return result
 
 
 def stock_request_involves_hod_store(from_location: str | None, to_location: str | None) -> bool:
