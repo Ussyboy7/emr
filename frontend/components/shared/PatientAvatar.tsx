@@ -16,6 +16,8 @@ interface PatientAvatarProps {
   className?: string;
   /** When false, photo is not clickable (e.g. nested inside another photo preview). */
   previewable?: boolean;
+  /** When true (default), the photo is only fetched once the avatar is on screen. */
+  lazy?: boolean;
 }
 
 export function PatientAvatar({
@@ -24,6 +26,7 @@ export function PatientAvatar({
   size = 'md',
   className = '',
   previewable = true,
+  lazy = true,
 }: PatientAvatarProps) {
   const sizeClasses = {
     sm: 'w-8 h-8 text-xs',
@@ -33,11 +36,35 @@ export function PatientAvatar({
 
   const safeName = (name || 'UP').replace(/[<>'"&]/g, '').substring(0, 50);
   const initials = safeName.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
-  const { url: photoSrc, loading, error: loadError } = useAuthenticatedMediaUrl(photoUrl);
+  const [isVisible, setIsVisible] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const { url: photoSrc, loading, error: loadError } = useAuthenticatedMediaUrl(
+    isVisible ? photoUrl : null,
+  );
   const [imageError, setImageError] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    if (isVisible) return;
+    const element = containerRef.current;
+    if (!lazy || !element || typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [isVisible, lazy]);
 
   useEffect(() => {
     setImageError(false);
@@ -60,7 +87,10 @@ export function PatientAvatar({
 
   if (showInitials) {
     return (
-      <div className={`${sizeClasses[size]} rounded-full bg-gradient-to-br from-teal-500 to-cyan-500 flex items-center justify-center text-white font-medium flex-shrink-0 ${className}`}>
+      <div
+        ref={containerRef}
+        className={`${sizeClasses[size]} rounded-full bg-gradient-to-br from-teal-500 to-cyan-500 flex items-center justify-center text-white font-medium flex-shrink-0 ${className}`}
+      >
         {initials}
       </div>
     );
@@ -77,7 +107,10 @@ export function PatientAvatar({
 
   if (!photoSrc) {
     return (
-      <div className={`${sizeClasses[size]} rounded-full bg-gradient-to-br from-teal-500 to-cyan-500 flex items-center justify-center text-white font-medium flex-shrink-0 ${className}`}>
+      <div
+        ref={containerRef}
+        className={`${sizeClasses[size]} rounded-full bg-gradient-to-br from-teal-500 to-cyan-500 flex items-center justify-center text-white font-medium flex-shrink-0 ${className}`}
+      >
         {initials}
       </div>
     );
@@ -87,6 +120,7 @@ export function PatientAvatar({
 
   const avatar = (
     <div
+      ref={containerRef}
       className={`${sizeClasses[size]} relative rounded-full overflow-hidden bg-muted flex-shrink-0 ${className} ${
         previewable ? "cursor-zoom-in transition-opacity hover:opacity-90" : ""
       }`}
@@ -97,6 +131,8 @@ export function PatientAvatar({
         src={resolvedPhotoSrc}
         alt={safeName}
         className={`w-full h-full object-cover ${imageLoaded ? "opacity-100" : "opacity-0"}`}
+        loading="lazy"
+        decoding="async"
         onLoad={() => setImageLoaded(true)}
         onError={() => setImageError(true)}
       />
