@@ -1,4 +1,6 @@
 """Organization API tests — clinic CRUD, department CRUD, RBAC."""
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
 from rest_framework import status
 
@@ -40,6 +42,22 @@ class ClinicCRUDTest(APITestCase):
         resp = self.client.post("/api/v1/organization/clinics/", {"name": "B", "code": "DUP1"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def _list_query_count(self):
+        with CaptureQueriesContext(connection) as ctx:
+            resp = self.client.get("/api/v1/organization/clinics/?page_size=50")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        return len(ctx.captured_queries)
+
+    def test_list_clinics_query_count_does_not_grow_per_row(self):
+        """Facilities with no staff/rooms must not trigger per-row COUNT queries."""
+        for i in range(3):
+            self.client.post("/api/v1/organization/clinics/", {"name": f"Empty {i}", "code": f"E{i}"}, format="json")
+        baseline = self._list_query_count()
+
+        for i in range(3, 9):
+            self.client.post("/api/v1/organization/clinics/", {"name": f"Empty {i}", "code": f"E{i}"}, format="json")
+        self.assertEqual(self._list_query_count(), baseline)
+
 
 class DepartmentCRUDTest(APITestCase):
     """CRUD /api/v1/organization/departments/"""
@@ -64,6 +82,25 @@ class DepartmentCRUDTest(APITestCase):
     def test_list_departments(self):
         resp = self.client.get("/api/v1/organization/departments/")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+    def _list_query_count(self):
+        with CaptureQueriesContext(connection) as ctx:
+            resp = self.client.get("/api/v1/organization/departments/?page_size=50")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        return len(ctx.captured_queries)
+
+    def test_list_departments_query_count_does_not_grow_per_row(self):
+        """Department staff counts are annotated, not one query per department."""
+        self.client.post("/api/v1/organization/departments/", {
+            "location_clinic": self.clinic_id, "name": "D1", "code": "D1",
+        }, format="json")
+        baseline = self._list_query_count()
+
+        for i in range(2, 9):
+            self.client.post("/api/v1/organization/departments/", {
+                "location_clinic": self.clinic_id, "name": f"D{i}", "code": f"D{i}",
+            }, format="json")
+        self.assertEqual(self._list_query_count(), baseline)
 
 
 class OrganizationRBACTest(APITestCase):

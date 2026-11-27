@@ -125,7 +125,10 @@ class DepartmentSerializer(serializers.ModelSerializer):
     
     @extend_schema_field(OpenApiTypes.INT)
     def get_staff_count(self, obj):
-        """Get count of staff assigned to this department."""
+        """Get count of staff assigned to this department (annotated when listing)."""
+        v = getattr(obj, "staff_count", None)
+        if v is not None:
+            return v
         return obj.staff.filter(is_active=True).count()
 
 

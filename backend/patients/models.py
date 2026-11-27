@@ -595,6 +595,9 @@ class Visit(models.Model):
             models.Index(fields=["visit_id"]),
             models.Index(fields=["patient", "-date"]),
             models.Index(fields=["status"]),
+            # Facility activity tiles filter a 30-day window per clinic; without
+            # this the scan walks every historical visit for the facility.
+            models.Index(fields=["location_clinic", "date"], name="visits_clinic_date_idx"),
         ]
 
     def generate_visit_id(self):

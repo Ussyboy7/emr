@@ -5,7 +5,8 @@ from datetime import timedelta
 
 from django.db import transaction
 from drf_spectacular.utils import extend_schema
-from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, serializers
@@ -80,12 +81,18 @@ class ClinicViewSet(viewsets.ModelViewSet):
         from patients.models import Visit
 
         def count_subquery(queryset, group_by):
-            return Subquery(
-                queryset.filter(**{group_by: OuterRef("pk")})
-                .values(group_by)
-                .annotate(total=Count("pk", distinct=True))
-                .values("total")[:1],
-                output_field=IntegerField(),
+            # Coalesce to 0: a facility with no matching rows yields NULL, which
+            # the serializer used to treat as "not annotated" and re-count with
+            # one query per row (an N+1 across the whole page).
+            return Coalesce(
+                Subquery(
+                    queryset.filter(**{group_by: OuterRef("pk")})
+                    .values(group_by)
+                    .annotate(total=Count("pk", distinct=True))
+                    .values("total")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
             )
 
         return Clinic.objects.annotate(
@@ -110,15 +117,18 @@ class ClinicViewSet(viewsets.ModelViewSet):
                 .values("total")[:1],
                 output_field=IntegerField(),
             ),
-            staff_count=Subquery(
-                User.objects.filter(
-                    location_clinics=OuterRef("pk"),
-                    is_active=True,
-                )
-                .values("location_clinics")
-                .annotate(total=Count("pk"))
-                .values("total")[:1],
-                output_field=IntegerField(),
+            staff_count=Coalesce(
+                Subquery(
+                    User.objects.filter(
+                        location_clinics=OuterRef("pk"),
+                        is_active=True,
+                    )
+                    .values("location_clinics")
+                    .annotate(total=Count("pk"))
+                    .values("total")[:1],
+                    output_field=IntegerField(),
+                ),
+                Value(0),
             ),
             org_room_count=count_subquery(
                 Room.objects.filter(is_active=True),
@@ -312,7 +322,17 @@ class DepartmentViewSet(viewsets.ModelViewSet):
         if getattr(self, 'swagger_fake_view', False):
             return Department.objects.none()
         
-        return Department.objects.all().select_related('location_clinic', 'head', 'deputy_head')
+        return (
+            Department.objects.all()
+            .select_related('location_clinic', 'head', 'deputy_head')
+            .annotate(
+                staff_count=Count(
+                    'staff',
+                    filter=Q(staff__is_active=True),
+                    distinct=True,
+                ),
+            )
+        )
     
     def perform_create(self, serializer):
         """Create department and log audit."""

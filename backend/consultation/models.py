@@ -164,6 +164,11 @@ class ConsultationSession(models.Model):
     class Meta:
         db_table = 'consultation_sessions'
         ordering = ['-started_at']
+        indexes = [
+            # Facility activity tiles count recent sessions per clinic through
+            # room; this keeps the 30-day filter from scanning old sessions.
+            models.Index(fields=['room', 'started_at'], name='cons_sess_room_started_idx'),
+        ]
         constraints = [
             # Prevent more than one active session for the same visit.
             models.UniqueConstraint(
