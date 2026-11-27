@@ -32,6 +32,7 @@ import { PatientHistoryReferralViewDialog } from "@/components/patient-history/P
 import { WardQuickObservationForm, emptyWardObservationForm, type WardObservationFormData } from "@/components/ward/WardQuickObservationForm";
 import { hasAnyVitalsEntry, parseOptionalInt } from "@/lib/vitals-entry-form";
 import { transformApiRowToCompletedTest } from "@/lib/laboratory/completedLabReport";
+import { vitalsSaveErrorMessage } from "@/lib/vitals-save-error";
 import { transformApiRadiologyReportToCompleted } from "@/lib/radiology/completedRadiologyReport";
 import type { ConsultationSession } from "@/lib/services";
 
@@ -250,15 +251,19 @@ export default function CareSessionPage() {
           v.oxygenSaturation.trim() ? `SpO2 ${v.oxygenSaturation}%` : '',
           ...noteLines,
         ].filter(Boolean);
-        await wardService.createObservationVital({
-          admission: admission.id,
-          temperature_c: v.temperature || undefined,
-          pulse,
-          respiratory_rate: parseOptionalInt(v.respiratoryRate),
-          bp_systolic: parseOptionalInt(v.bloodPressureSystolic),
-          bp_diastolic: parseOptionalInt(v.bloodPressureDiastolic),
-          notes: vitalNoteParts.length ? vitalNoteParts.join("\n\n") : undefined,
-        });
+        try {
+          await wardService.createObservationVital({
+            admission: admission.id,
+            temperature_c: v.temperature || undefined,
+            pulse,
+            respiratory_rate: parseOptionalInt(v.respiratoryRate),
+            bp_systolic: parseOptionalInt(v.bloodPressureSystolic),
+            bp_diastolic: parseOptionalInt(v.bloodPressureDiastolic),
+            notes: vitalNoteParts.length ? vitalNoteParts.join("\n\n") : undefined,
+          });
+        } catch (chartErr) {
+          throw new Error(vitalsSaveErrorMessage(chartErr));
+        }
       }
       const condition = observationData.escalate ? "Needs Doctor Review" : observationData.current_condition || admission.current_condition;
       const fresh = condition

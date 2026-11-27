@@ -59,6 +59,7 @@ import { useServerToday } from '@/hooks/use-server-today';
 import { useNursingPageAuth } from '@/hooks/use-nursing-page-auth';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { fetchAllPaginatedResults } from '@/lib/fetch-paginated-results';
+import { vitalsSaveErrorMessage } from '@/lib/vitals-save-error';
 import { MODAL_SIZES, modalNoOverflow } from '@/components/ui/modal-sizes';
 
 // Single source of truth for condition severity on rows/badges.
@@ -406,8 +407,7 @@ export default function WardCarePage() {
             notes: vitalNoteParts.length ? vitalNoteParts.join('\n\n') : undefined,
           });
         } catch (chartErr) {
-          const detail = chartErr instanceof Error && chartErr.message ? `: ${chartErr.message}` : '';
-          throw new Error(`Vitals were not saved${detail}`);
+          throw new Error(vitalsSaveErrorMessage(chartErr));
         }
       }
 
