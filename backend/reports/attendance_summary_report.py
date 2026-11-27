@@ -3,60 +3,66 @@ from __future__ import annotations
 
 from datetime import date
 
-from django.db.models import QuerySet
+from django.db.models import Count, Q, QuerySet
 
 from patients.models import Visit
 from reports.period_compare import pct_change, previous_period_bounds
 
-
-def _category_visit_sets(visits_queryset: QuerySet):
-    employee_visits = visits_queryset.filter(patient__category="employee")
-    officers_visits = employee_visits.exclude(
-        patient__employee_type__isnull=True
-    ).exclude(patient__employee_type="").filter(patient__employee_type__icontains="officer")
-    staff_visits = employee_visits.exclude(patient__employee_type__icontains="officer")
-    dependents_visits = visits_queryset.filter(patient__category="dependent")
-    emp_dep_visits = dependents_visits.exclude(
-        patient__dependent_type__isnull=True
-    ).filter(patient__dependent_type__icontains="employee")
-    ret_dep_visits = dependents_visits.exclude(
-        patient__dependent_type__isnull=True
-    ).filter(patient__dependent_type__icontains="retiree")
-    nonnpa_visits = visits_queryset.filter(patient__category="nonnpa")
-    retiree_visits = visits_queryset.filter(patient__category="retiree")
-    return (
-        officers_visits,
-        staff_visits,
-        emp_dep_visits,
-        ret_dep_visits,
-        nonnpa_visits,
-        retiree_visits,
-    )
+# (key, row filter) pairs mirroring the original per-category querysets.
+_CATEGORY_FILTERS = (
+    (
+        "officers",
+        Q(patient__category="employee") & Q(patient__employee_type__icontains="officer"),
+    ),
+    (
+        "staff",
+        Q(patient__category="employee") & ~Q(patient__employee_type__icontains="officer"),
+    ),
+    (
+        "emp_dep",
+        Q(patient__category="dependent") & Q(patient__dependent_type__icontains="employee"),
+    ),
+    (
+        "ret_dep",
+        Q(patient__category="dependent") & Q(patient__dependent_type__icontains="retiree"),
+    ),
+    ("nonnpa", Q(patient__category="nonnpa")),
+    ("retiree", Q(patient__category="retiree")),
+)
 
 
-def _distinct_counts(qs: QuerySet) -> tuple[int, int, int]:
-    male = qs.filter(patient__gender="male").values("patient").distinct().count()
-    female = qs.filter(patient__gender="female").values("patient").distinct().count()
-    total = qs.values("patient").distinct().count()
-    return male, female, total
+def _distinct_counts_by_category(visits_queryset: QuerySet) -> dict[str, tuple[int, int, int]]:
+    """Distinct patient counts per category and gender in one query.
+
+    This used to run three COUNT queries per category (18 per period, twice
+    for the current/previous comparison), which made attendance the heaviest
+    section of the comprehensive report.
+    """
+    aggregates = {}
+    for key, row_filter in _CATEGORY_FILTERS:
+        aggregates[f"{key}_male"] = Count(
+            "patient", filter=row_filter & Q(patient__gender="male"), distinct=True
+        )
+        aggregates[f"{key}_female"] = Count(
+            "patient", filter=row_filter & Q(patient__gender="female"), distinct=True
+        )
+        aggregates[f"{key}_total"] = Count("patient", filter=row_filter, distinct=True)
+
+    counted = visits_queryset.aggregate(**aggregates)
+    return {
+        key: (counted[f"{key}_male"], counted[f"{key}_female"], counted[f"{key}_total"])
+        for key, _ in _CATEGORY_FILTERS
+    }
 
 
 def build_attendance_summary_for_visits(visits_queryset: QuerySet) -> dict:
-    (
-        officers_visits,
-        staff_visits,
-        emp_dep_visits,
-        ret_dep_visits,
-        nonnpa_visits,
-        retiree_visits,
-    ) = _category_visit_sets(visits_queryset)
-
-    officers_male, officers_female, officers_count = _distinct_counts(officers_visits)
-    staff_male, staff_female, staff_count = _distinct_counts(staff_visits)
-    emp_dep_male, emp_dep_female, emp_dep_count = _distinct_counts(emp_dep_visits)
-    ret_dep_male, ret_dep_female, ret_dep_count = _distinct_counts(ret_dep_visits)
-    nonnpa_male, nonnpa_female, nonnpa_count = _distinct_counts(nonnpa_visits)
-    retiree_male, retiree_female, retiree_count = _distinct_counts(retiree_visits)
+    counts = _distinct_counts_by_category(visits_queryset)
+    officers_male, officers_female, officers_count = counts["officers"]
+    staff_male, staff_female, staff_count = counts["staff"]
+    emp_dep_male, emp_dep_female, emp_dep_count = counts["emp_dep"]
+    ret_dep_male, ret_dep_female, ret_dep_count = counts["ret_dep"]
+    nonnpa_male, nonnpa_female, nonnpa_count = counts["nonnpa"]
+    retiree_male, retiree_female, retiree_count = counts["retiree"]
 
     total_employee = officers_count + staff_count
     total_non_employee = emp_dep_count + ret_dep_count + nonnpa_count + retiree_count
