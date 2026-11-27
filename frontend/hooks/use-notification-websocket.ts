@@ -38,13 +38,33 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const permanentFailureRef = useRef(false);
+  // Set while we close the socket ourselves so onclose does not schedule a
+  // reconnect after unmount or a deliberate disconnect.
+  const intentionalCloseRef = useRef(false);
+  // Latest callbacks live in a ref: parents pass inline functions, so
+  // depending on them would rebuild `connect` on every render and churn the
+  // socket (which exhausts the browser's connection budget).
+  const callbacksRef = useRef({ onNotification, onUnreadCountChange });
   const maxReconnectAttempts = NOTIFICATION_WS_MAX_RECONNECT_ATTEMPTS;
   const reconnectDelay = NOTIFICATION_WS_RECONNECT_DELAY_MS;
+  const hasUser = Boolean(currentUser);
+
+  useEffect(() => {
+    callbacksRef.current = { onNotification, onUnreadCountChange };
+  }, [onNotification, onUnreadCountChange]);
 
   const getWebSocketUrl = useCallback(() => {
     const normalizeWsUrl = (raw: string) => {
       let url = raw.trim();
       if (!url) return '';
+
+      // A relative value (e.g. NEXT_PUBLIC_WS_URL=/ws/) is resolved against
+      // the page origin; `new WebSocket()` rejects relative URLs outright.
+      if (url.startsWith('/')) {
+        if (typeof window === 'undefined') return '';
+        const originProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        url = `${originProtocol}//${window.location.host}${url}`;
+      }
 
       // Allow http(s) URLs in env and convert to ws(s)
       if (url.startsWith('http://')) url = `ws://${url.slice('http://'.length)}`;
@@ -130,8 +150,10 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
     if (
       permanentFailureRef.current ||
       !isWsEnabled ||
-      !currentUser ||
-      wsRef.current?.readyState === WebSocket.OPEN
+      !hasUser ||
+      // Any existing socket (CONNECTING or OPEN) is enough — opening a
+      // second one would leak connections.
+      wsRef.current
     ) {
       return;
     }
@@ -152,6 +174,7 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
       }
       const separator = url.includes('?') ? '&' : '?';
       const wsUrl = `${url}${separator}token=${encodeURIComponent(token)}`;
+      intentionalCloseRef.current = false;
       const ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
@@ -175,12 +198,14 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
         try {
           const data = JSON.parse(event.data);
 
+          const { onNotification: notify, onUnreadCountChange: notifyCount } = callbacksRef.current;
+
           switch (data.type) {
             case 'notification':
-              if (data.notification && onNotification) {
+              if (data.notification && notify) {
                 const mapped = normalizeNotificationFromWs(data.notification);
                 if (mapped) {
-                  onNotification(mapped);
+                  notify(mapped);
                 }
               }
               // Refresh unread count
@@ -189,15 +214,13 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
 
             case 'unread_count':
               setUnreadCount(data.count || 0);
-              if (onUnreadCountChange) {
-                onUnreadCountChange(data.count || 0);
-              }
+              notifyCount?.(data.count || 0);
               break;
 
             case 'notification_updated':
               // Handle notification update
-              if (onNotification && data.notification) {
-                onNotification(data.notification as Notification);
+              if (notify && data.notification) {
+                notify(data.notification as Notification);
               }
               break;
 
@@ -222,6 +245,12 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
         logInfo('WebSocket disconnected');
         setIsConnected(false);
         wsRef.current = null;
+
+        // We closed it ourselves (unmount / user change) — do not reconnect.
+        if (intentionalCloseRef.current) {
+          intentionalCloseRef.current = false;
+          return;
+        }
 
         // If auth fails, stop retrying until user logs in again / token refresh happens.
         if (event?.code === 4401 || event?.code === 4403) {
@@ -249,9 +278,10 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
       logWarn('Failed to create WebSocket connection; continuing with polling only.', error);
       setIsConnected(false);
     }
-  }, [getWebSocketUrl, isWsEnabled, currentUser, onNotification, onUnreadCountChange, maxReconnectAttempts, reconnectDelay]);
+  }, [getWebSocketUrl, isWsEnabled, hasUser, maxReconnectAttempts, reconnectDelay]);
 
   const disconnect = useCallback(() => {
+    intentionalCloseRef.current = true;
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
@@ -295,14 +325,14 @@ export const useNotificationWebSocket = (options: UseNotificationWebSocketOption
       return;
     }
 
-    if (currentUser && !wsRef.current) {
+    if (hasUser) {
       connect();
     }
 
     return () => {
       disconnect();
     };
-  }, [WS_DISABLED, isWsEnabled, enabled, currentUser, connect, disconnect]);
+  }, [WS_DISABLED, enabled, isWsEnabled, hasUser, connect, disconnect]);
 
   // Load initial unread count
   useEffect(() => {
