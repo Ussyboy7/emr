@@ -133,6 +133,9 @@ def build_lab_attendance_report(period_start: date, period_end: date, org_facili
             }
         )
 
+    # Medical-exam patients are already counted in the category rows above, so
+    # this row is an overlapping slice: it is shown for reference but excluded
+    # from the male/female footer and carries no share of the 100% breakdown.
     med_male, med_female, med_total = _distinct_patient_counts(
         lab_orders,
         [("medical_exam", medical_exam_lab_orders_filter(period_start, period_end))],
@@ -140,11 +143,12 @@ def build_lab_attendance_report(period_start: date, period_end: date, org_facili
     data.append(
         {
             "sn": len(data) + 1,
-            "category": "Medical Exam",
+            "category": "Medical Exam (overlapping)",
             "male": med_male,
             "female": med_female,
             "total": med_total,
-            "percentage": round((med_total / grand_total * 100) if grand_total > 0 else 0, 1),
+            "percentage": None,
+            "overlapping_slice": True,
             "source": "annual_checkup_visit_or_employment_medical",
         }
     )

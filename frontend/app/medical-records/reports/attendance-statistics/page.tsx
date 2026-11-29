@@ -31,6 +31,7 @@ interface AttendanceStatisticsReport {
   metric_label: string;
   clinics: AttendanceClinicBlock[];
   footer: AttendanceMatrixFooter;
+  grand_total_all?: number;
   summary?: {
     new_registrations: number;
     returning_patients: number;
@@ -258,9 +259,18 @@ export default function AttendanceStatisticsPage() {
             ) : report ? (
               <>
                 <AttendanceMatrixTable clinics={report.clinics} footer={report.footer} />
-                <p className="text-xs text-muted-foreground mt-4 print:text-[10px]">
-                  Patients attending multiple clinics appear in more than one clinic row. Weekend
-                  Call captures Saturday and Sunday attendances. Cancelled visits with recorded
+                <p className="text-xs text-muted-foreground mt-3 print:text-[10px]">
+                  {report.metric === "distinct_patients"
+                    ? `Basis: ${(report.grand_total_all ?? 0).toLocaleString()} patient-clinic rows across ${(report.summary?.total_unique_patients_seen ?? 0).toLocaleString()} distinct patients; a patient seen at more than one clinic is counted in each clinic row.`
+                    : `Basis: ${(report.grand_total_all ?? 0).toLocaleString()} clinic lines across ${(report.summary?.total_visits ?? 0).toLocaleString()} visits; visits to more than one clinic are counted in each clinic row${
+                        (report.grand_total_all ?? 0) > (report.summary?.total_visits ?? 0)
+                          ? ` (${((report.grand_total_all ?? 0) - (report.summary?.total_visits ?? 0)).toLocaleString()} extra lines)`
+                          : ""
+                      }.`}
+                </p>
+                <p className="text-xs text-muted-foreground mt-2 print:text-[10px]">
+                  The Weekend Call block is a duplicate slice — those visits already appear in their
+                  clinic rows and are excluded from the footer totals. Cancelled visits with recorded
                   vitals are included.
                 </p>
               </>

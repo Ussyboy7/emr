@@ -21,6 +21,9 @@ OUTCOME_FILTER_ALIASES = {
     "in_person": "handover_in_person",
 }
 
+# The on-screen table is capped; exports can request every row with row_limit=None.
+ESCORT_LOG_ROW_LIMIT = 200
+
 
 def _pct(count: int, total: int) -> float:
     return round((count / total * 100) if total > 0 else 0, 1)
@@ -64,6 +67,7 @@ def build_escort_log_report(
     status_filter: str = "",
     outcome_filter: str = "",
     org_facility_id: int | None = None,
+    row_limit: int | None = ESCORT_LOG_ROW_LIMIT,
 ) -> dict:
     escorts = _escorts_in_period(period_start, period_end)
     if org_facility_id is not None:
@@ -167,8 +171,9 @@ def build_escort_log_report(
         {"facility": row["facility"], "count": row["count"]} for row in facility_breakdown[:10]
     ]
 
+    row_iter = escorts[:row_limit] if row_limit is not None else escorts
     rows = []
-    for idx, esc in enumerate(escorts[:200], 1):
+    for idx, esc in enumerate(row_iter, 1):
         adm = esc.admission
         patient = adm.patient if adm else None
         primary_name = esc.primary_nurse.get_full_name() if esc.primary_nurse_id else ""
@@ -219,6 +224,9 @@ def build_escort_log_report(
             "total": total,
             "pending": pending,
             "confirmed": confirmed,
+            "rows_returned": len(rows),
+            "rows_truncated": len(rows) < total,
+            "row_limit": row_limit,
             "outcome_counts": {
                 row["key"]: row["count"] for row in outcome_breakdown if row["key"] != "unspecified"
             },

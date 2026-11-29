@@ -431,6 +431,8 @@ class Prescription(models.Model):
             models.Index(fields=["prescription_id"]),
             models.Index(fields=["patient", "-prescribed_at"]),
             models.Index(fields=["status"]),
+            # Dispensed-prescription reports filter on the dispensed_at window.
+            models.Index(fields=["dispensed_at"], name="presc_dispensed_idx"),
         ]
 
     def save(self, *args, **kwargs):

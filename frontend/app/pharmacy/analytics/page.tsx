@@ -196,6 +196,8 @@ export default function PharmacyAnalyticsPage() {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<PharmacyAnalyticsSummary | null>(null);
   const [dispensedItems, setDispensedItems] = useState<DispensedItemRow[]>([]);
+  const [dispensedItemsTotal, setDispensedItemsTotal] = useState(0);
+  const [dispensedItemsTruncated, setDispensedItemsTruncated] = useState(false);
 
   const range = useMemo(
     () => reportRange,
@@ -224,14 +226,21 @@ export default function PharmacyAnalyticsPage() {
 
       const dispensedResponse = await apiFetch<{
         dispensed_items: DispensedItemRow[];
+        dispensed_items_total?: number;
+        dispensed_items_truncated?: boolean;
       }>(url);
-      setDispensedItems(dispensedResponse.dispensed_items || []);
+      const items = dispensedResponse.dispensed_items || [];
+      setDispensedItems(items);
+      setDispensedItemsTotal(dispensedResponse.dispensed_items_total ?? items.length);
+      setDispensedItemsTruncated(Boolean(dispensedResponse.dispensed_items_truncated));
     } catch (e: unknown) {
       if (handleAuthError(e)) return;
       console.error(e);
       toast.error(getReadableApiError(e));
       setData(null);
       setDispensedItems([]);
+      setDispensedItemsTotal(0);
+      setDispensedItemsTruncated(false);
     } finally {
       setLoading(false);
     }
@@ -769,6 +778,12 @@ export default function PharmacyAnalyticsPage() {
                         ))}
                       </tbody>
                     </table>
+                    {dispensedItemsTruncated && (
+                      <p className="mt-3 text-sm text-muted-foreground">
+                        Showing the top {dispensedItems.length.toLocaleString()} of{' '}
+                        {dispensedItemsTotal.toLocaleString()} medications by quantity dispensed.
+                      </p>
+                    )}
                   </div>
                 )}
               </CardContent>

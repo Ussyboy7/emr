@@ -19,7 +19,8 @@ interface LabCategoryData {
   male: number;
   female: number;
   total: number;
-  percentage: number;
+  percentage: number | null;
+  overlapping_slice?: boolean;
 }
 
 interface LabSummary {
@@ -251,20 +252,30 @@ export default function LaboratoryAttendanceReport() {
                     {data.map((row) => (
                       <tr key={row.sn} className="border-b border-border hover:bg-muted/30 transition-colors">
                         <td className="p-3 text-foreground">{row.sn}</td>
-                        <td className="p-3 font-medium text-foreground">{row.category}</td>
+                        <td className={`p-3 font-medium ${row.overlapping_slice ? "text-muted-foreground" : "text-foreground"}`}>
+                          {row.category}
+                        </td>
                         <td className="p-3 text-right text-foreground">{row.male.toLocaleString()}</td>
                         <td className="p-3 text-right text-foreground">{row.female.toLocaleString()}</td>
                         <td className="p-3 text-right font-semibold text-foreground">{row.total.toLocaleString()}</td>
-                        <td className="p-3 text-right text-foreground">{row.percentage.toFixed(1)}%</td>
+                        <td className="p-3 text-right text-foreground">
+                          {row.percentage == null ? "—" : `${row.percentage.toFixed(1)}%`}
+                        </td>
                       </tr>
                     ))}
                     <tr className="border-t-2 border-border bg-muted/50 font-bold">
                       <td colSpan={2} className="p-3 text-foreground">Total</td>
                       <td className="p-3 text-right text-foreground">
-                        {data.reduce((sum, row) => sum + row.male, 0).toLocaleString()}
+                        {data
+                          .filter((row) => !row.overlapping_slice)
+                          .reduce((sum, row) => sum + row.male, 0)
+                          .toLocaleString()}
                       </td>
                       <td className="p-3 text-right text-foreground">
-                        {data.reduce((sum, row) => sum + row.female, 0).toLocaleString()}
+                        {data
+                          .filter((row) => !row.overlapping_slice)
+                          .reduce((sum, row) => sum + row.female, 0)
+                          .toLocaleString()}
                       </td>
                       <td className="p-3 text-right text-foreground">
                         {(summary.grand_total ?? 0).toLocaleString()}
@@ -273,6 +284,12 @@ export default function LaboratoryAttendanceReport() {
                     </tr>
                   </tbody>
                 </table>
+                {data.some((row) => row.overlapping_slice) && (
+                  <p className="mt-3 text-sm text-muted-foreground">
+                    Rows marked overlapping repeat patients already counted in the categories above.
+                    They are excluded from the male/female totals and from the 100% breakdown.
+                  </p>
+                )}
               </div>
             ) : (
               <div className="text-center py-12">

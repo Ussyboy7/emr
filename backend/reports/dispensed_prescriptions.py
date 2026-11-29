@@ -15,6 +15,10 @@ GROUP_BY_LABELS: dict[str, str] = {
     "month": "Monthly",
 }
 
+# The medication table is ordered by quantity, so a cap keeps the largest groups
+# and the payload reports both the cap and how many groups exist in total.
+DISPENSED_ITEMS_LIMIT = 200
+
 
 def format_period_label(dt: date, group_by: GroupBy) -> str:
     if group_by == "day":

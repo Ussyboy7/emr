@@ -188,6 +188,8 @@ class LabOrder(models.Model):
             models.Index(fields=['patient', '-ordered_at']),
             models.Index(fields=['priority']),
             models.Index(fields=['source_type']),
+            # Lab attendance reports filter purely on the ordered_at window.
+            models.Index(fields=['ordered_at'], name='lab_orders_ordered_at_idx'),
         ]
 
     def _resolve_clinic_raw(self) -> str:

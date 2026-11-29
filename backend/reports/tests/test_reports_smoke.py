@@ -15,7 +15,6 @@ REPORT_ENDPOINTS = [
     "/api/v1/reports/visit-statistics/",
     "/api/v1/reports/dispensed-prescriptions/",
     "/api/v1/reports/comprehensive/",
-    "/api/v1/reports/clinic-attendance/",
     "/api/v1/reports/radiological-services/",
     "/api/v1/reports/referral-tracking/",
     "/api/v1/reports/disease-pattern/",

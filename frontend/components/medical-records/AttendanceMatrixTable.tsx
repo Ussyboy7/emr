@@ -34,6 +34,7 @@ export interface AttendanceClinicBlock {
   key: string;
   label: string;
   rows: AttendanceMatrixRow[];
+  duplicate_slice?: boolean;
 }
 
 export interface AttendanceMatrixFooter {
@@ -69,8 +70,9 @@ export function AttendanceMatrixTable({
           {clinics.map((block) =>
             block.rows.map((row) => {
               const isTotal = row.gender === "total";
+              const duplicateNote = block.duplicate_slice && isTotal ? " — duplicate slice" : "";
               const label = isTotal
-                ? `Total, ${block.label}`
+                ? `Total, ${block.label}${duplicateNote}`
                 : `${block.label} (${row.gender_label})`;
               return (
                 <tr

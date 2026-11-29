@@ -486,7 +486,7 @@ export default function EscortLogReport() {
               <CardHeader>
                 <CardTitle>Escort details — {periodLabel}</CardTitle>
                 <CardDescription>
-                  One row per escort log entry. Showing up to 200; CSV exports the same.
+                  One row per escort log entry. Showing up to 200; CSV exports every row.
                 </CardDescription>
               </CardHeader>
               <CardContent>

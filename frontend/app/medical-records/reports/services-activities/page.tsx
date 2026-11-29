@@ -35,9 +35,19 @@ interface ServicesSummary {
   total: number;
   total_male: number;
   total_female: number;
+  total_patients?: number;
+  total_male_patients?: number;
+  total_female_patients?: number;
 }
 
-const emptySummary: ServicesSummary = { total: 0, total_male: 0, total_female: 0 };
+const emptySummary: ServicesSummary = {
+  total: 0,
+  total_male: 0,
+  total_female: 0,
+  total_patients: 0,
+  total_male_patients: 0,
+  total_female_patients: 0,
+};
 
 export default function ServicesActivitiesReport() {
   const { ready, handleAuthError } = useMedicalRecordsPageAuth();
@@ -88,13 +98,11 @@ export default function ServicesActivitiesReport() {
 
   useMrReportAutoFetch(ready, canFetch, fetchReport, [year, startDate, endDate, viewMode]);
 
-  const totalMaleEvents = data.reduce((sum, row) => sum + row.male, 0);
-  const totalFemaleEvents = data.reduce((sum, row) => sum + row.female, 0);
-  const distinctPatients = summary.total_male + summary.total_female;
-  const malePatientPct =
-    distinctPatients > 0 ? ((summary.total_male / distinctPatients) * 100).toFixed(1) : "0";
-  const femalePatientPct =
-    distinctPatients > 0 ? ((summary.total_female / distinctPatients) * 100).toFixed(1) : "0";
+  const totalServices = summary.total;
+  const maleServicePct =
+    totalServices > 0 ? ((summary.total_male / totalServices) * 100).toFixed(1) : "0";
+  const femaleServicePct =
+    totalServices > 0 ? ((summary.total_female / totalServices) * 100).toFixed(1) : "0";
 
   const getIconForService = (category: string) => {
     if (category.includes("Injection")) return Syringe;
@@ -164,7 +172,7 @@ export default function ServicesActivitiesReport() {
           </CardContent>
         </Card>
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-4">
           <Card className="border-l-4 border-l-orange-500">
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
@@ -173,6 +181,7 @@ export default function ServicesActivitiesReport() {
                   <p className="text-2xl sm:text-3xl font-bold text-orange-600 dark:text-orange-400">
                     {summary.total.toLocaleString()}
                   </p>
+                  <p className="text-xs text-muted-foreground mt-1">Service events in this period</p>
                 </div>
                 <Activity className="h-10 w-10 text-orange-500 opacity-50" />
               </div>
@@ -182,9 +191,9 @@ export default function ServicesActivitiesReport() {
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground">Male Patients</p>
+                  <p className="text-sm text-muted-foreground">Male</p>
                   <p className="text-2xl sm:text-3xl font-bold">{summary.total_male.toLocaleString()}</p>
-                  <p className="text-xs text-muted-foreground mt-1">{malePatientPct}% of patients</p>
+                  <p className="text-xs text-muted-foreground mt-1">{maleServicePct}% of services</p>
                 </div>
                 <Users className="h-10 w-10 text-cyan-500 opacity-50" />
               </div>
@@ -194,11 +203,28 @@ export default function ServicesActivitiesReport() {
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground">Female Patients</p>
+                  <p className="text-sm text-muted-foreground">Female</p>
                   <p className="text-2xl sm:text-3xl font-bold">{summary.total_female.toLocaleString()}</p>
-                  <p className="text-xs text-muted-foreground mt-1">{femalePatientPct}% of patients</p>
+                  <p className="text-xs text-muted-foreground mt-1">{femaleServicePct}% of services</p>
                 </div>
                 <Users className="h-10 w-10 text-pink-500 opacity-50" />
+              </div>
+            </CardContent>
+          </Card>
+          <Card className="border-l-4 border-l-slate-500">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm text-muted-foreground">Unique Patients</p>
+                  <p className="text-2xl sm:text-3xl font-bold">
+                    {(summary.total_patients ?? 0).toLocaleString()}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {(summary.total_male_patients ?? 0).toLocaleString()} male ·{" "}
+                    {(summary.total_female_patients ?? 0).toLocaleString()} female
+                  </p>
+                </div>
+                <Users className="h-10 w-10 text-slate-500 opacity-50" />
               </div>
             </CardContent>
           </Card>
@@ -253,8 +279,8 @@ export default function ServicesActivitiesReport() {
                     <tr className="border-t-2 border-border bg-muted/50 font-bold">
                       <td colSpan={2} className="p-3 text-foreground">TOTAL</td>
                       <td className="p-3 text-right text-foreground">{summary.total.toLocaleString()}</td>
-                      <td className="p-3 text-right text-foreground">{totalMaleEvents.toLocaleString()}</td>
-                      <td className="p-3 text-right text-foreground">{totalFemaleEvents.toLocaleString()}</td>
+                      <td className="p-3 text-right text-foreground">{summary.total_male.toLocaleString()}</td>
+                      <td className="p-3 text-right text-foreground">{summary.total_female.toLocaleString()}</td>
                       <td className="p-3 text-right text-foreground">100.0%</td>
                     </tr>
                   </tbody>

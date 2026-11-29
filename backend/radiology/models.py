@@ -331,6 +331,8 @@ class RadiologyStudy(models.Model):
             models.Index(fields=['status', 'reported_at']),
             models.Index(fields=['status', 'verified_at']),
             models.Index(fields=['processing_clinic', 'status']),
+            # Radiological services report filters on the created_at window.
+            models.Index(fields=['created_at'], name='rad_study_created_idx'),
         ]
     
     def __str__(self):

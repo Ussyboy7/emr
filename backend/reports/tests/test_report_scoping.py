@@ -7,12 +7,15 @@ cross-facility data.
 """
 from datetime import date, time
 
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from common.tests.support import create_test_user
+from consultation.models import ConsultationRoom, ConsultationSession, Diagnosis, ICD10Code
 from organization.models import Clinic, SystemConfig
-from patients.models import Patient, Visit
+from patients.models import MedicalCertificate, Patient, Visit
+from wards.models import AdmissionEscort, PatientAdmission, Ward
 
 
 class ReportManifestTest(APITestCase):
@@ -66,10 +69,6 @@ class ReportManifestTest(APITestCase):
             "reason": None,
         },
         "/api/v1/reports/comprehensive/": {
-            "kind": "FACILITY",
-            "reason": None,
-        },
-        "/api/v1/reports/clinic-attendance/": {
             "kind": "FACILITY",
             "reason": None,
         },
@@ -193,12 +192,89 @@ class ReportFacilityScopingTest(APITestCase):
             visit_type="consultation", clinic="GOPD", location_clinic=cls.beta,
         )
 
+        # One diagnosis per facility so the disease-pattern report must drop Beta's.
+        room = ConsultationRoom.objects.create(name="Scope Room", room_number="SCOPE-R1")
+        cls.code_a = ICD10Code.objects.create(
+            code="J00", description="Acute nasopharyngitis", category="Respiratory", is_active=True,
+        )
+        cls.code_b = ICD10Code.objects.create(
+            code="K00", description="Disorder of tooth development", category="Digestive", is_active=True,
+        )
+        for patient, visit, code in (
+            (cls.pat_a, cls.visit_a, cls.code_a),
+            (cls.pat_b, cls.visit_b, cls.code_b),
+        ):
+            session = ConsultationSession.objects.create(
+                room=room, patient=patient, doctor=cls.alpha_user, visit=visit, status="completed",
+            )
+            Diagnosis.objects.create(
+                patient=patient, visit=visit, session=session, icd10_code=code,
+                status="confirmed", certainty="confirmed", diagnosed_by=cls.alpha_user,
+            )
+
+        # One escort per facility; the escort log must only show Alpha's.
+        cls.ward = Ward.objects.create(
+            name="Scope Ward", ward_code="SCOPE-W1", ward_type="general", total_beds=5,
+        )
+        for patient, visit, facility_name in (
+            (cls.pat_a, cls.visit_a, "Alpha Referral Hospital"),
+            (cls.pat_b, cls.visit_b, "Beta Referral Hospital"),
+        ):
+            admission = PatientAdmission.objects.create(
+                patient=patient, visit=visit, ward=cls.ward,
+                admission_diagnosis="Observation", created_by=cls.alpha_user,
+            )
+            AdmissionEscort.objects.create(
+                admission=admission, facility_name_snapshot=facility_name,
+                departure_at=timezone.now(), created_by=cls.alpha_user,
+            )
+
+        # One illness certificate per patient; sick leave is scoped by the
+        # patient's facility because certificates carry no visit.
+        for index, patient in enumerate((cls.pat_a, cls.pat_b), start=1):
+            MedicalCertificate.objects.create(
+                patient=patient,
+                purpose="illness",
+                valid_from=date.today(),
+                valid_to=date.today(),
+                certificate_number=f"SCOPE-CERT-{index}",
+                issued_by=cls.alpha_user,
+            )
+
     def setUp(self):
         self.client.force_authenticate(user=self.alpha_user)
 
     def test_visit_statistics_scopes_to_alpha(self):
         resp = self.client.get("/api/v1/reports/visit-statistics/?period=all")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        # Two visits exist; Alpha's user must only count the Alpha one.
+        self.assertEqual(resp.data["summary"]["total"], 1)
+
+    def test_disease_pattern_excludes_other_facility_diagnoses(self):
+        resp = self.client.get("/api/v1/reports/disease-pattern/?period=all")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual({row["code"] for row in resp.data["data"]}, {"J00"})
+        self.assertEqual(resp.data["summary"]["total_diagnosis_lines"], 1)
+
+        top = self.client.get("/api/v1/reports/top-diagnoses/?period=all&limit=all")
+        self.assertEqual(top.status_code, status.HTTP_200_OK)
+        self.assertEqual({row["code"] for row in top.data["data"]}, {"J00"})
+        self.assertEqual(top.data["summary"]["total_diagnosis_lines"], 1)
+
+    def test_escort_log_excludes_other_facility_escorts(self):
+        resp = self.client.get("/api/v1/reports/escort-log/?period=all")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["summary"]["total_escorts"], 1)
+        self.assertEqual(len(resp.data["data"]), 1)
+        self.assertEqual(resp.data["data"][0]["facility"], "Alpha Referral Hospital")
+
+    def test_services_activities_excludes_other_facility_certificates(self):
+        resp = self.client.get("/api/v1/reports/services-activities/?period=all")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        sick_leave = next(
+            row for row in resp.data["data"] if row["category"] == "Sick Leave"
+        )
+        self.assertEqual(sick_leave["count"], 1)
 
     def test_staff_productivity_scopes_to_alpha(self):
         resp = self.client.get("/api/v1/reports/staff-productivity/?period=all")

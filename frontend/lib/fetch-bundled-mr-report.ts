@@ -7,6 +7,8 @@ export interface BundledReportSection {
     error?: string;
     summary?: Record<string, unknown>;
     data?: unknown[];
+    /** Some sections publish their headline total at the report root. */
+    [key: string]: unknown;
   };
 }
 

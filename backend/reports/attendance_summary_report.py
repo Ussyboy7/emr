@@ -6,28 +6,23 @@ from datetime import date
 from django.db.models import Count, Q, QuerySet
 
 from patients.models import Visit
+from reports.patient_buckets import category_filter
 from reports.period_compare import pct_change, previous_period_bounds
 
-# (key, row filter) pairs mirroring the original per-category querysets.
-_CATEGORY_FILTERS = (
-    (
-        "officers",
-        Q(patient__category="employee") & Q(patient__employee_type__icontains="officer"),
-    ),
-    (
-        "staff",
-        Q(patient__category="employee") & ~Q(patient__employee_type__icontains="officer"),
-    ),
-    (
-        "emp_dep",
-        Q(patient__category="dependent") & Q(patient__dependent_type__icontains="employee"),
-    ),
-    (
-        "ret_dep",
-        Q(patient__category="dependent") & Q(patient__dependent_type__icontains="retiree"),
-    ),
-    ("nonnpa", Q(patient__category="nonnpa")),
-    ("retiree", Q(patient__category="retiree")),
+# Local row key -> shared bucket, using the shared dependent rule so a dependent
+# with no ``dependent_type`` counts as an employee dependant everywhere.
+_ROW_BUCKETS = (
+    ("officers", "officers"),
+    ("staff", "staff"),
+    ("emp_dep", "employee_dependants"),
+    ("ret_dep", "retiree_dependents"),
+    ("nonnpa", "non_npa"),
+    ("retiree", "retirees"),
+)
+
+_CATEGORY_FILTERS = tuple(
+    (row_key, category_filter(bucket, prefix="patient__"))
+    for row_key, bucket in _ROW_BUCKETS
 )
 
 

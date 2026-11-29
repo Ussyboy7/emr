@@ -25,7 +25,7 @@ import {
   Briefcase, MapPin, Upload, Camera, FileText, Save, Trash2, 
   CheckCircle2, Clock, Loader2, Plus, X, AlertTriangle, Search
 } from 'lucide-react';
-import { useWorkLocationOptions } from '@/hooks/use-work-location-options';
+import { getLocationOptionsPlaceholder, useLocationOptions } from '@/hooks/use-location-options';
 import {
   NPA_DIVISIONS,
   NON_NPA_TYPES,
@@ -59,7 +59,7 @@ export default function NewPatientPage() {
   const router = useRouter();
   const { ready, handleAuthError } = useMedicalRecordsPageAuth();
   const searchParams = useSearchParams();
-  const { locations: locationOptions } = useWorkLocationOptions();
+  const { locations: locationOptions, loading: locationsLoading, error: locationsError } = useLocationOptions();
   const [patientCategory, setPatientCategory] = useState<'employee' | 'retiree' | 'nonnpa' | 'dependent'>('employee');
   const [currentStep, setCurrentStep] = useState<FormStep>('personal');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1065,7 +1065,7 @@ export default function NewPatientPage() {
                         <div className="space-y-2">
                           <Label>Location *</Label>
                           <Select value={formData.location} onValueChange={(v) => handleInputChange('location', v)} disabled={locationOptions.length === 0}>
-                            <SelectTrigger><SelectValue placeholder={locationOptions.length === 0 ? "No locations—add clinics in Admin" : "Select location"} /></SelectTrigger>
+                            <SelectTrigger><SelectValue placeholder={getLocationOptionsPlaceholder({ loading: locationsLoading, error: locationsError, locations: locationOptions })} /></SelectTrigger>
                             <SelectContent>
                               {locationOptions.map((loc) => <SelectItem key={loc.value} value={loc.value}>{loc.label}</SelectItem>)}
                             </SelectContent>
@@ -1097,7 +1097,7 @@ export default function NewPatientPage() {
                         <div className="space-y-2">
                           <Label>Location</Label>
                           <Select value={formData.location} onValueChange={(v) => handleInputChange('location', v)} disabled={locationOptions.length === 0}>
-                            <SelectTrigger><SelectValue placeholder={locationOptions.length === 0 ? "No locations—add clinics in Admin" : "Select location"} /></SelectTrigger>
+                            <SelectTrigger><SelectValue placeholder={getLocationOptionsPlaceholder({ loading: locationsLoading, error: locationsError, locations: locationOptions })} /></SelectTrigger>
                             <SelectContent>
                               {locationOptions.map((loc) => <SelectItem key={loc.value} value={loc.value}>{loc.label}</SelectItem>)}
                             </SelectContent>

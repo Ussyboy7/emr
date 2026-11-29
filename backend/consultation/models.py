@@ -168,6 +168,8 @@ class ConsultationSession(models.Model):
             # Facility activity tiles count recent sessions per clinic through
             # room; this keeps the 30-day filter from scanning old sessions.
             models.Index(fields=['room', 'started_at'], name='cons_sess_room_started_idx'),
+            # Diagnosis reports filter sessions on the started_at window alone.
+            models.Index(fields=['started_at'], name='cons_sess_started_idx'),
         ]
         constraints = [
             # Prevent more than one active session for the same visit.

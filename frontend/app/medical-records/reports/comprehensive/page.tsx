@@ -15,6 +15,7 @@ import {
   fetchBundledMrReport,
   type BundledReportSection,
 } from "@/lib/fetch-bundled-mr-report";
+import { sectionPrimaryTotal } from "@/lib/report-section-totals";
 
 export default function ComprehensiveReport() {
   const { ready, handleAuthError } = useMedicalRecordsPageAuth();
@@ -134,14 +135,7 @@ export default function ComprehensiveReport() {
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
             {sections.map((section) => {
-              const summary = section.report?.summary as Record<string, number> | undefined;
-              const total =
-                summary?.grand_total ??
-                summary?.total_admission_events ??
-                summary?.total_diagnosis_lines ??
-                summary?.total_referrals ??
-                summary?.total ??
-                (Array.isArray(section.report?.data) ? section.report.data.length : 0);
+              const total = sectionPrimaryTotal(section.key, section.report);
               return (
                 <Card key={section.key}>
                   <CardHeader className="pb-2">

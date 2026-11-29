@@ -845,9 +845,8 @@ export default function ClinicDepartmentPage() {
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground">Staff (sum)</p>
+                  <p className="text-sm text-muted-foreground">Active clinical staff</p>
                   <p className="text-2xl sm:text-3xl font-bold text-purple-600 dark:text-purple-400">{stats.totalStaff}</p>
-                  <p className="text-[10px] text-muted-foreground mt-0.5 leading-tight max-w-[10rem]">Active clinical staff</p>
                 </div>
                 <Users className="h-8 w-8 text-purple-500 opacity-50 flex-shrink-0" />
               </div>
@@ -857,7 +856,7 @@ export default function ClinicDepartmentPage() {
         </div>
 
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as ClinicTab)}>
-          <TabsList className="flex-wrap h-auto gap-1">
+          <TabsList className="w-full flex-wrap h-auto gap-1">
             <TabsTrigger value="facilities">Facilities</TabsTrigger>
             <TabsTrigger value="departments">Departments</TabsTrigger>
             <TabsTrigger value="rooms">Rooms</TabsTrigger>
@@ -1090,7 +1089,7 @@ export default function ClinicDepartmentPage() {
           </TabsContent>
 
           <TabsContent value="rooms" className="mt-4">
-            <RoomsAdminManager ref={roomsAdminRef} showHeader={false} showStats />
+            <RoomsAdminManager ref={roomsAdminRef} showHeader={false} showStats={false} />
           </TabsContent>
 
           <TabsContent value="wards" className="mt-4">

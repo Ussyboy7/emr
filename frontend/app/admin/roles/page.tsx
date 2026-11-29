@@ -31,10 +31,10 @@ import {
   groupCapabilitiesByModule,
   SENSITIVE_CAPABILITY_IDS,
 } from "@/lib/capabilities";
-import { PermissionsCatalogTab } from "@/components/admin/PermissionsCatalogTab";
+import { PermissionsCatalogTab, type CatalogPageStats } from "@/components/admin/PermissionsCatalogTab";
 import { EffectiveAccessPreview } from "@/components/admin/EffectiveAccessPreview";
 import {
-  Shield, Search, Plus, Edit, Trash2, Eye, Users, Lock, Key, AlertTriangle, CheckCircle2, Loader2,
+  Shield, Search, Plus, Edit, Trash2, Eye, Users, Lock, Key, AlertTriangle, CheckCircle2, Loader2, Globe,
   Stethoscope, Building2, Settings, UserCog, Check, Copy,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
@@ -67,6 +67,7 @@ interface SystemRole {
 
 const pageModules = [...new Set(ALL_PAGE_PERMISSIONS.map((p) => p.module))];
 const roleTypes = ['All Types', 'System', 'Clinical', 'Administrative', 'Custom'];
+type RolesTab = 'access-roles' | 'permissions' | 'system-roles';
 
 function mapTypeFilterToTypeGroup(typeFilter: string): string | undefined {
   if (typeFilter === 'all') return undefined;
@@ -81,6 +82,7 @@ function mapTypeFilterToTypeGroup(typeFilter: string): string | undefined {
 
 export default function RolesPermissionsPage() {
   const { ready, handleAuthError } = useAdminPageAuth();
+  const [activeTab, setActiveTab] = useState<RolesTab>('access-roles');
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +110,11 @@ export default function RolesPermissionsPage() {
     clinical: 0,
     totalUsers: 0,
   });
+  // Bumped after a role is created/edited/deleted so the Permissions catalog
+  // (which loads roles on its own) picks up the change without a remount.
+  const [rolesVersion, setRolesVersion] = useState(0);
+  // Page counts come from the catalog itself; the shell renders the summary row.
+  const [catalogPageStats, setCatalogPageStats] = useState<CatalogPageStats | null>(null);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -414,6 +421,7 @@ export default function RolesPermissionsPage() {
       setIsCreateDialogOpen(false);
       resetForm();
       await Promise.all([loadRoles(), loadRoleStats()]);
+      setRolesVersion((v) => v + 1);
     } catch (err: any) {
       toast.error(err.message || 'Failed to create role');
       console.error('Error creating role:', err);
@@ -441,6 +449,7 @@ export default function RolesPermissionsPage() {
       setSelectedRole(null);
       resetForm();
       await Promise.all([loadRoles(), loadRoleStats()]);
+      setRolesVersion((v) => v + 1);
     } catch (err: any) {
       toast.error(err.message || 'Failed to update role');
       console.error('Error updating role:', err);
@@ -460,6 +469,7 @@ export default function RolesPermissionsPage() {
       setIsDeleteDialogOpen(false);
       setSelectedRole(null);
       await Promise.all([loadRoles(), loadRoleStats()]);
+      setRolesVersion((v) => v + 1);
     } catch (err: any) {
       toast.error(err.message || 'Failed to delete role');
       console.error('Error deleting role:', err);
@@ -486,34 +496,43 @@ export default function RolesPermissionsPage() {
             <h1 className="text-2xl sm:text-3xl font-bold text-foreground flex items-center gap-3"><Shield className="h-8 w-8 text-purple-500" />Roles Management</h1>
             <p className="text-muted-foreground mt-1">Manage access permissions and professional role identities</p>
           </div>
-          <Button onClick={openCreate} className="bg-purple-600 hover:bg-purple-700 text-white"><Plus className="h-4 w-4 mr-2" />Create Access Role</Button>
+          <Button
+            onClick={activeTab === 'system-roles' ? () => openSystemRoleDialog() : openCreate}
+            className="bg-purple-600 hover:bg-purple-700 text-white"
+          >
+            <Plus className="h-4 w-4 mr-2" />
+            {activeTab === 'system-roles' ? 'Add System Role' : 'Create Access Role'}
+          </Button>
         </div>
 
-        {/* Main Content Tabs */}
-        <Tabs defaultValue="access-roles" className="w-full">
-          <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="access-roles" className="flex items-center gap-2">
-              <Shield className="h-4 w-4" />
-              Access Roles
-            </TabsTrigger>
-            <TabsTrigger value="permissions" className="flex items-center gap-2">
-              <Key className="h-4 w-4" />
-              Permissions
-            </TabsTrigger>
-            <TabsTrigger value="system-roles" className="flex items-center gap-2">
-              <UserCog className="h-4 w-4" />
-              System Roles
-            </TabsTrigger>
-          </TabsList>
-
-          {/* Access Roles Tab */}
-          <TabsContent value="access-roles" className="space-y-4 mt-6">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {activeTab === 'permissions' ? (
+            <>
+              <Card className="border-l-4 border-l-purple-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Total Pages</p><p className="text-2xl sm:text-3xl font-bold text-purple-600 dark:text-purple-400">{catalogPageStats?.total ?? '—'}</p></div><Key className="h-8 w-8 text-purple-500 opacity-50" /></div></CardContent></Card>
+              <Card className="border-l-4 border-l-emerald-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">On Access Roles</p><p className="text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400">{catalogPageStats?.granted ?? '—'}</p></div><Lock className="h-8 w-8 text-emerald-500 opacity-50" /></div></CardContent></Card>
+              <Card className="border-l-4 border-l-sky-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Global (all users)</p><p className="text-2xl sm:text-3xl font-bold text-sky-600 dark:text-sky-400">{catalogPageStats?.global ?? '—'}</p></div><Globe className="h-8 w-8 text-sky-500 opacity-50" /></div></CardContent></Card>
+              <Card className="border-l-4 border-l-rose-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Needs assignment</p><p className="text-2xl sm:text-3xl font-bold text-rose-600 dark:text-rose-400">{catalogPageStats?.unassigned ?? '—'}</p></div><AlertTriangle className="h-8 w-8 text-rose-500 opacity-50" /></div></CardContent></Card>
+            </>
+          ) : (
+            <>
               <Card className="border-l-4 border-l-purple-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Total Roles</p><p className="text-2xl sm:text-3xl font-bold text-purple-600 dark:text-purple-400">{roleStats.total}</p></div><Shield className="h-8 w-8 text-purple-500 opacity-50" /></div></CardContent></Card>
               <Card className="border-l-4 border-l-emerald-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Active Roles</p><p className="text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400">{roleStats.active}</p></div><CheckCircle2 className="h-8 w-8 text-emerald-500 opacity-50" /></div></CardContent></Card>
               <Card className="border-l-4 border-l-teal-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Clinical Roles</p><p className="text-2xl sm:text-3xl font-bold text-teal-600 dark:text-teal-400">{roleStats.clinical}</p></div><Stethoscope className="h-8 w-8 text-teal-500 opacity-50" /></div></CardContent></Card>
               <Card className="border-l-4 border-l-blue-500"><CardContent className="p-4"><div className="flex items-center justify-between"><div><p className="text-sm text-muted-foreground">Users with Roles</p><p className="text-2xl sm:text-3xl font-bold text-blue-600 dark:text-blue-400">{roleStats.totalUsers}</p></div><Users className="h-8 w-8 text-blue-500 opacity-50" /></div></CardContent></Card>
-            </div>
+            </>
+          )}
+        </div>
+
+        {/* Main Content Tabs */}
+        <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as RolesTab)} className="w-full">
+          <TabsList className="w-full flex-wrap h-auto gap-1">
+            <TabsTrigger value="access-roles">Access Roles</TabsTrigger>
+            <TabsTrigger value="permissions">Permissions</TabsTrigger>
+            <TabsTrigger value="system-roles">System Roles</TabsTrigger>
+          </TabsList>
+
+          {/* Access Roles Tab */}
+          <TabsContent value="access-roles" className="space-y-4 mt-4">
             {/* Trap-detector: any active role granting zero pages locks its
                 users out of the EMR with the "Access not configured" screen.
                 Surface them here with a one-click jump to Edit so admins
@@ -689,7 +708,7 @@ export default function RolesPermissionsPage() {
           </TabsContent>
 
           {/* System Roles Tab */}
-          <TabsContent value="system-roles" className="space-y-4 mt-6">
+          <TabsContent value="system-roles" className="space-y-4 mt-4">
             {/* System Roles Management */}
         <Card className="mt-8">
           <CardHeader>
@@ -703,14 +722,8 @@ export default function RolesPermissionsPage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
-              <div className="flex justify-between items-center">
-                <div className="text-sm text-muted-foreground">
-                  Total System Roles: {allSystemRoles.length}
-                </div>
-                <Button onClick={() => openSystemRoleDialog()} size="sm">
-                  <Plus className="h-4 w-4 mr-2" />
-                  Add System Role
-                </Button>
+              <div className="text-sm text-muted-foreground">
+                Total System Roles: {allSystemRoles.length}
               </div>
 
               <div className="grid gap-3">
@@ -748,10 +761,6 @@ export default function RolesPermissionsPage() {
                 <div className="text-center py-8 text-muted-foreground">
                   <UserCog className="h-12 w-12 mx-auto mb-4 opacity-50" />
                   <p>No system roles found</p>
-                  <Button onClick={() => openSystemRoleDialog()} className="mt-4" size="sm">
-                    <Plus className="h-4 w-4 mr-2" />
-                    Create First System Role
-                  </Button>
                 </div>
               )}
             </div>
@@ -760,8 +769,11 @@ export default function RolesPermissionsPage() {
           </TabsContent>
 
           {/* Permissions catalog tab */}
-          <TabsContent value="permissions" className="space-y-4 mt-6">
-            <PermissionsCatalogTab />
+          <TabsContent value="permissions" className="space-y-4 mt-4">
+            <PermissionsCatalogTab
+              refreshKey={rolesVersion}
+              onStatsChange={setCatalogPageStats}
+            />
           </TabsContent>
         </Tabs>
 

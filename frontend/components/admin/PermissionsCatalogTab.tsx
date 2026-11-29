@@ -33,14 +33,19 @@ import {
   Lock,
   Search,
   Shield,
+  UserCog,
 } from "lucide-react";
 import { adminService, type Role as ApiRole } from "@/lib/services";
 import {
   ALL_PAGE_PERMISSIONS,
   convertPermissionsFromBackend,
+  getCapabilityPageGrantNote,
+  groupRolesByEffectivePage,
   isGlobalUserPage,
+  normalizeRolePagePath,
   normalizeRolePagePaths,
   PAGE_MODULE_ORDER,
+  roleGrantsCatalogPage,
   type PagePermission,
 } from "@/lib/page-permissions";
 
@@ -74,6 +79,13 @@ function iconBgForStatus(status: PageGrantStatus): string {
   }
 }
 
+export type CatalogPageStats = {
+  total: number;
+  granted: number;
+  global: number;
+  unassigned: number;
+};
+
 type RoleLite = {
   id: number;
   name: string;
@@ -88,16 +100,24 @@ type RoleLite = {
  *
  * Renders the full list of pages the EMR exposes (from
  * `ALL_PAGE_PERMISSIONS`), grouped by module, with the count of Access
- * Roles that currently grant each one. Clicking a row opens a side panel
- * where every Access Role can be ticked / unticked for that page and
- * saved in one go.
+ * Roles that effectively reach each one — active roles only, admin roles
+ * counted everywhere, and parent-path / aliased grants resolved the way the
+ * backend resolves them. Clicking a row opens a side panel where every
+ * Access Role can be ticked / unticked for that page and saved in one go.
  *
  * It also surfaces "empty roles" — Access Roles with zero pages — at the
  * top of the tab. That's the silent-failure trap that locks newly created
  * users out with the "Access not configured" screen, so flagging it
  * prominently here makes the misconfiguration obvious.
  */
-export function PermissionsCatalogTab() {
+export function PermissionsCatalogTab({
+  refreshKey = 0,
+  onStatsChange,
+}: {
+  refreshKey?: number;
+  /** The page shell renders the summary cards above the tabs; this hands it the counts. */
+  onStatsChange?: (stats: CatalogPageStats) => void;
+} = {}) {
   const [roles, setRoles] = useState<RoleLite[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -136,10 +156,10 @@ export function PermissionsCatalogTab() {
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [refreshKey]);
 
-  // page → list of roles granting it
-  const rolesByPage = useMemo(() => {
+  // page → roles with this exact page saved on them (what the panel edits)
+  const explicitRolesByPage = useMemo(() => {
     const map = new Map<string, RoleLite[]>();
     for (const role of roles) {
       for (const path of role.pages) {
@@ -149,6 +169,9 @@ export function PermissionsCatalogTab() {
     }
     return map;
   }, [roles]);
+
+  // page → roles that actually open it, including inherited and admin access
+  const effectiveRolesByPage = useMemo(() => groupRolesByEffectivePage(roles), [roles]);
 
   // Pages grouped by module, after applying filters.
   const groupedPages = useMemo(() => {
@@ -160,7 +183,7 @@ export function PermissionsCatalogTab() {
         const haystack = `${page.name} ${page.id} ${page.description}`.toLowerCase();
         if (!haystack.includes(q)) continue;
       }
-      const grantCount = rolesByPage.get(page.id)?.length ?? 0;
+      const grantCount = effectiveRolesByPage.get(page.id)?.length ?? 0;
       const status = pageGrantStatus(page.id, grantCount);
       if (usageFilter === "used" && status !== "granted") continue;
       if (usageFilter === "unused" && status !== "unassigned") continue;
@@ -168,7 +191,7 @@ export function PermissionsCatalogTab() {
       byModule[page.module].push(page);
     }
     return byModule;
-  }, [moduleFilter, rolesByPage, search, usageFilter]);
+  }, [moduleFilter, effectiveRolesByPage, search, usageFilter]);
 
   const orderedModules = useMemo(() => {
     const known = PAGE_MODULE_ORDER.filter((m) => groupedPages[m]?.length);
@@ -181,7 +204,7 @@ export function PermissionsCatalogTab() {
     let granted = 0;
     let unassigned = 0;
     for (const page of ALL_PAGE_PERMISSIONS) {
-      const grantCount = rolesByPage.get(page.id)?.length ?? 0;
+      const grantCount = effectiveRolesByPage.get(page.id)?.length ?? 0;
       const status = pageGrantStatus(page.id, grantCount);
       if (status === "global") global += 1;
       else if (status === "granted") granted += 1;
@@ -193,7 +216,11 @@ export function PermissionsCatalogTab() {
       granted,
       unassigned,
     };
-  }, [rolesByPage]);
+  }, [effectiveRolesByPage]);
+
+  useEffect(() => {
+    onStatsChange?.(pageStats);
+  }, [onStatsChange, pageStats]);
 
   const emptyRoles = useMemo(
     () => roles.filter((r) => r.is_active && r.pages.length === 0),
@@ -202,7 +229,7 @@ export function PermissionsCatalogTab() {
 
   const openPanel = (page: PagePermission) => {
     setActivePage(page);
-    setPendingRoleIds(new Set(rolesByPage.get(page.id)?.map((r) => r.id) ?? []));
+    setPendingRoleIds(new Set(explicitRolesByPage.get(page.id)?.map((r) => r.id) ?? []));
   };
 
   const closePanel = () => {
@@ -222,7 +249,7 @@ export function PermissionsCatalogTab() {
 
   const savePanel = async () => {
     if (!activePage) return;
-    const initialIds = new Set(rolesByPage.get(activePage.id)?.map((r) => r.id) ?? []);
+    const initialIds = new Set(explicitRolesByPage.get(activePage.id)?.map((r) => r.id) ?? []);
     const toGrant: RoleLite[] = [];
     const toRevoke: RoleLite[] = [];
     for (const role of roles) {
@@ -237,10 +264,12 @@ export function PermissionsCatalogTab() {
     }
     setSaving(true);
     try {
+      // Aliased catalog rows (e.g. attendance-summary) persist as their canonical path.
+      const grantPath = normalizeRolePagePath(activePage.id);
       const updates = [...toGrant, ...toRevoke].map(async (role) => {
         const nextPages = new Set(role.pages);
-        if (toGrant.includes(role)) nextPages.add(activePage.id);
-        if (toRevoke.includes(role)) nextPages.delete(activePage.id);
+        if (toGrant.includes(role)) nextPages.add(grantPath);
+        if (toRevoke.includes(role)) nextPages.delete(grantPath);
         await adminService.updateRole(role.id, {
           permissions: { pages: Array.from(nextPages) },
         });
@@ -290,61 +319,6 @@ export function PermissionsCatalogTab() {
           </CardContent>
         </Card>
       )}
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <Card className="border-l-4 border-l-purple-500">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground">Total Pages</p>
-                <p className="text-2xl sm:text-3xl font-bold text-purple-600 dark:text-purple-400">
-                  {pageStats.total}
-                </p>
-              </div>
-              <Key className="h-8 w-8 text-purple-500 opacity-50" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-l-4 border-l-emerald-500">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground">On Access Roles</p>
-                <p className="text-2xl sm:text-3xl font-bold text-emerald-600 dark:text-emerald-400">
-                  {pageStats.granted}
-                </p>
-              </div>
-              <Lock className="h-8 w-8 text-emerald-500 opacity-50" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-l-4 border-l-sky-500">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground">Global (all users)</p>
-                <p className="text-2xl sm:text-3xl font-bold text-sky-600 dark:text-sky-400">
-                  {pageStats.global}
-                </p>
-              </div>
-              <Globe className="h-8 w-8 text-sky-500 opacity-50" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-l-4 border-l-rose-500">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground">Needs assignment</p>
-                <p className="text-2xl sm:text-3xl font-bold text-rose-600 dark:text-rose-400">
-                  {pageStats.unassigned}
-                </p>
-              </div>
-              <AlertTriangle className="h-8 w-8 text-rose-500 opacity-50" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
 
       <Card>
         <CardContent className="p-4">
@@ -429,9 +403,11 @@ export function PermissionsCatalogTab() {
                 </div>
                 <div className="space-y-3">
                   {pages.map((page) => {
-                    const granters = rolesByPage.get(page.id) ?? [];
+                    const granters = effectiveRolesByPage.get(page.id) ?? [];
                     const grantCount = granters.length;
                     const status = pageGrantStatus(page.id, grantCount);
+                    // Access the backend grants by capability, outside the role model.
+                    const capabilityNote = getCapabilityPageGrantNote(page.id);
                     const StatusIcon =
                       status === "global" ? Globe : status === "granted" ? Lock : AlertTriangle;
                     return (
@@ -473,7 +449,23 @@ export function PermissionsCatalogTab() {
                                     </Badge>
                                   )}
                                 </div>
-                                <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+                                {status === "unassigned" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    aria-label={`Add an access role for ${page.name}`}
+                                    className="flex-shrink-0"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      openPanel(page);
+                                    }}
+                                  >
+                                    Add role
+                                  </Button>
+                                ) : (
+                                  <ChevronRight className="h-4 w-4 text-muted-foreground flex-shrink-0" />
+                                )}
                               </div>
                               <div className="flex items-center gap-2 text-xs text-muted-foreground mt-1 flex-wrap">
                                 <code className="font-mono text-[11px]">{page.id}</code>
@@ -484,6 +476,12 @@ export function PermissionsCatalogTab() {
                                   </>
                                 ) : null}
                               </div>
+                              {capabilityNote ? (
+                                <p className="mt-1 flex items-start gap-1.5 text-[11px] text-muted-foreground">
+                                  <UserCog className="h-3 w-3 mt-px flex-shrink-0" />
+                                  <span>{capabilityNote}</span>
+                                </p>
+                              ) : null}
                               {grantCount > 0 ? (
                                 <div className="mt-1.5 flex flex-wrap gap-1">
                                   {granters.slice(0, 6).map((r) => (
@@ -562,6 +560,8 @@ export function PermissionsCatalogTab() {
                       .filter((role) => role.is_active || pendingRoleIds.has(role.id))
                       .map((role) => {
                       const checked = pendingRoleIds.has(role.id);
+                      // Access this page gets from a parent path or an admin role, not from a tick here.
+                      const inherited = !checked && roleGrantsCatalogPage(role, activePage.id);
                       return (
                         <label
                           key={role.id}
@@ -581,6 +581,14 @@ export function PermissionsCatalogTab() {
                               {!role.is_active ? (
                                 <Badge variant="secondary" className="text-[10px]">
                                   Inactive
+                                </Badge>
+                              ) : null}
+                              {inherited ? (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] border-emerald-300 text-emerald-700 dark:text-emerald-400"
+                                >
+                                  {role.type === "admin" ? "All pages" : "Inherited"}
                                 </Badge>
                               ) : null}
                               <Badge variant="outline" className="text-[10px]">

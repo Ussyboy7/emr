@@ -211,7 +211,7 @@ const statisticalReports: StatisticalReportTile[] = [
   {
     id: "weekend-duty",
     title: "Weekend Call Duty",
-    description: "Weekend and after-hours attendance",
+    description: "Saturday–Sunday attendable visits",
     icon: Phone,
     href: "/medical-records/reports/weekend-duty",
     borderAccent: "border-l-purple-500",

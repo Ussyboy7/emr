@@ -120,12 +120,9 @@ const RoomsAdminManager = forwardRef<RoomsAdminManagerHandle, RoomsAdminManagerP
   // Reuse the shell's clinic list (ClinicProvider) instead of re-fetching
   // facilities when this tab opens.
   const clinicOptions = useMemo(
-    () => [
-      { value: 'all', label: 'All Locations' },
-      ...allClinics
-        .filter(c => c.is_active !== false)
-        .map(c => ({ value: String(c.id), label: c.location ? `${c.name} • ${c.location}` : c.name })),
-    ],
+    () => allClinics
+      .filter(c => c.is_active !== false)
+      .map(c => ({ value: String(c.id), label: c.location ? `${c.name} • ${c.location}` : c.name })),
     [allClinics],
   );
 

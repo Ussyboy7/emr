@@ -1,3 +1,4 @@
+from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.exceptions import PermissionDenied
 
@@ -23,6 +24,23 @@ class ClinicRoutingPolicyTests(TestCase):
     def test_lagos_feeder_uses_bode_as_required_destination(self):
         self.assertEqual(required_processing_clinic(self.tincan), self.bode)
         ensure_internal_processing_destination(self.tincan, self.bode)
+
+    def test_seed_keeps_lpc_routed_to_bode_without_recreating_apapa(self):
+        lpc, _ = Clinic.objects.get_or_create(
+            code="LPC",
+            defaults={
+                "name": "Lagos Port Complex Clinic",
+                "location": "Apapa Port Complex, Lagos",
+            },
+        )
+        lpc.default_processing_clinic = None
+        lpc.save(update_fields=["default_processing_clinic"])
+
+        call_command("seed_clinics", verbosity=0)
+
+        lpc.refresh_from_db()
+        self.assertEqual(required_processing_clinic(lpc), self.bode)
+        self.assertFalse(Clinic.objects.filter(code="APAPA").exists())
 
     def test_hq_cannot_reroute_to_another_internal_clinic(self):
         with self.assertRaises(PermissionDenied):

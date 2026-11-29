@@ -598,6 +598,8 @@ class Visit(models.Model):
             # Facility activity tiles filter a 30-day window per clinic; without
             # this the scan walks every historical visit for the facility.
             models.Index(fields=["location_clinic", "date"], name="visits_clinic_date_idx"),
+            # MR reports filter purely on the date window.
+            models.Index(fields=["date"], name="visits_date_idx"),
         ]
 
     def generate_visit_id(self):

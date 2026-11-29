@@ -21,11 +21,12 @@ interface PeriodRow {
 }
 
 interface DispensedSummary {
+  /** Fully dispensed prescription orders (not patients). */
   total: number;
+  /** Distinct patients across those orders — the denominator for gender percentages. */
   total_patients: number;
   total_male: number;
   total_female: number;
-  grand_total: number;
 }
 
 const emptySummary: DispensedSummary = {
@@ -33,7 +34,6 @@ const emptySummary: DispensedSummary = {
   total_patients: 0,
   total_male: 0,
   total_female: 0,
-  grand_total: 0,
 };
 
 function normalizePeriodRows(rows: unknown[] | null | undefined): PeriodRow[] {
@@ -56,14 +56,11 @@ function normalizePeriodRows(rows: unknown[] | null | undefined): PeriodRow[] {
 }
 
 function normalizeSummary(raw?: Partial<DispensedSummary> | null): DispensedSummary {
-  const total = raw?.total ?? 0;
-  const total_patients = raw?.total_patients ?? raw?.grand_total ?? 0;
   return {
-    total,
-    total_patients,
+    total: raw?.total ?? 0,
+    total_patients: raw?.total_patients ?? 0,
     total_male: raw?.total_male ?? 0,
     total_female: raw?.total_female ?? 0,
-    grand_total: raw?.grand_total ?? total_patients,
   };
 }
 
@@ -212,7 +209,7 @@ export default function PrescriptionsReport() {
                     {(summary.total ?? 0).toLocaleString()}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {(summary.total_patients ?? summary.grand_total ?? 0).toLocaleString()} patients
+                    {(summary.total_patients ?? 0).toLocaleString()} patients
                   </p>
                 </div>
                 <Pill className="h-10 w-10 text-purple-500 opacity-50" />
@@ -228,8 +225,8 @@ export default function PrescriptionsReport() {
                     {(summary.total_male ?? 0).toLocaleString()}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {(summary.grand_total ?? 0) > 0
-                      ? `${(((summary.total_male ?? 0) / (summary.grand_total ?? 1)) * 100).toFixed(1)}%`
+                    {(summary.total_patients ?? 0) > 0
+                      ? `${(((summary.total_male ?? 0) / (summary.total_patients ?? 1)) * 100).toFixed(1)}%`
                       : "0%"}{" "}
                     of patients
                   </p>
@@ -247,8 +244,8 @@ export default function PrescriptionsReport() {
                     {(summary.total_female ?? 0).toLocaleString()}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {(summary.grand_total ?? 0) > 0
-                      ? `${(((summary.total_female ?? 0) / (summary.grand_total ?? 1)) * 100).toFixed(1)}%`
+                    {(summary.total_patients ?? 0) > 0
+                      ? `${(((summary.total_female ?? 0) / (summary.total_patients ?? 1)) * 100).toFixed(1)}%`
                       : "0%"}{" "}
                     of patients
                   </p>

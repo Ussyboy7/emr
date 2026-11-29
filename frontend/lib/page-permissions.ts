@@ -145,6 +145,9 @@ const LEGACY_PAGE_PATH_ALIASES: Record<string, string> = {
   "/medical-records/dependents": "/medical-records/patients",
   "/medical-records/reports/clinic-attendance": "/medical-records/reports/clinic-statistics",
   "/medical-records/reports/gop-attendance": "/medical-records/reports/clinic-statistics",
+  // Mirrors backend `page_paths.py`: the summary page is reached through the statistics grant.
+  "/medical-records/reports/attendance-summary": "/medical-records/reports/attendance-statistics",
+  "/physiotherapy/pool-queue": "/physiotherapy/orders",
 };
 
 /**
@@ -212,6 +215,25 @@ export function isGlobalUserPage(pageId: string): boolean {
   return GLOBAL_USER_PAGE_IDS.has(normalizeRolePagePath(pageId));
 }
 
+/**
+ * Pages a signed-in user can reach without holding any access role, because a
+ * backend capability rule grants them (see `permissions/user_pages.py`).
+ *
+ * These stay out of role counts and role chips on purpose: the Permissions tab
+ * answers "which roles reach this page", so attributing a capability to a role
+ * would be wrong. The catalog row shows the note instead, which keeps a page
+ * readable as "needs a role" while still disclosing who already gets in.
+ */
+export const CAPABILITY_PAGE_GRANTS: Record<string, string> = {
+  "/admin/users":
+    "Also granted by capability: the Pharmacy HoD (department head) can open this without any role.",
+};
+
+/** Note for pages granted by a capability rule rather than by a role, if any. */
+export function getCapabilityPageGrantNote(pageId: string): string | undefined {
+  return CAPABILITY_PAGE_GRANTS[normalizeRolePagePath(pageId)];
+}
+
 /** Role.permissions from API — array of paths or legacy `{ pages: string[] }`. */
 export function convertPermissionsFromBackend(
   raw: string[] | Record<string, unknown> | null | undefined,
@@ -248,8 +270,60 @@ function roleGrantAllowsCatalogPage(grant: string, pageId: string): boolean {
   if (!grantNorm || !pageNorm) return false;
   if (grantNorm === pageNorm) return true;
   if (pageNorm.startsWith(`${grantNorm}/`)) return true;
-  if (grantNorm.startsWith(`${pageNorm}/`)) return true;
+  if (grantNorm.startsWith(`${pageNorm}/`) && childGrantAllowsParentPath(pageNorm, grantNorm)) {
+    return true;
+  }
+  // Mirrors backend `is_path_allowed_by_pages`: starting a consultation opens the room.
+  if (pageNorm === "/consultation/room" && grantNorm === "/consultation/start") return true;
   return false;
+}
+
+/** Minimal role shape needed to resolve effective page access. */
+export type RoleAccessLike = {
+  pages: string[];
+  type?: string;
+  is_active?: boolean;
+};
+
+/**
+ * True when one grant in `grants` reaches `pageId` the way the backend resolves access
+ * (exact path, parent prefix, aliased path such as attendance-summary).
+ */
+function grantsCoverCatalogPage(grants: string[], pageId: string): boolean {
+  return grants.some((grant) => roleGrantAllowsCatalogPage(grant, pageId));
+}
+
+/**
+ * True when the role actually opens `pageId` for its users.
+ *
+ * Inactive roles open nothing, and an active admin role opens every page
+ * (backend returns `__admin__`, which the API expands to the full catalog).
+ */
+export function roleGrantsCatalogPage(role: RoleAccessLike, pageId: string): boolean {
+  if (role.is_active === false) return false;
+  if (role.type === "admin") return true;
+  return grantsCoverCatalogPage(normalizeRolePagePaths(role.pages ?? []), pageId);
+}
+
+/**
+ * Map each catalog page id to the roles that effectively reach it, in role order.
+ *
+ * This is what the Permissions tab counts and lists, so it must match
+ * {@link roleGrantsCatalogPage} rather than exact stored paths.
+ */
+export function groupRolesByEffectivePage<T extends RoleAccessLike>(roles: T[]): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const page of ALL_PAGE_PERMISSIONS) map.set(page.id, []);
+  for (const role of roles) {
+    if (role.is_active === false) continue;
+    const grants = role.type === "admin" ? null : normalizeRolePagePaths(role.pages ?? []);
+    for (const page of ALL_PAGE_PERMISSIONS) {
+      if (grants === null || grantsCoverCatalogPage(grants, page.id)) {
+        map.get(page.id)!.push(role);
+      }
+    }
+  }
+  return map;
 }
 
 /** Expand role page grants so parent paths (e.g. `/pharmacy`) list every restrictable subpage. */

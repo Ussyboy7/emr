@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({
   clinics: [] as { id: number; name: string; location?: string; is_active?: boolean }[],
@@ -45,11 +45,30 @@ const ROOM = {
 } as const;
 
 describe('RoomsAdminManager facility labels', () => {
+  afterEach(() => cleanup());
+
   beforeEach(() => {
     state.clinics = [];
     vi.mocked(roomService.getRooms).mockReset().mockResolvedValue({ results: [ROOM as never], count: 1 });
     vi.mocked(roomService.getListStats).mockReset().mockResolvedValue({ total: 1, active: 1, inactive: 0, maintenance: 0 });
     vi.mocked(adminService.getClinics).mockReset();
+  });
+
+  it('shows one all-clinics choice in the location filter', async () => {
+    render(createElement(RoomsAdminManager));
+
+    await waitFor(() => {
+      const clinicFilter = screen.getAllByRole('combobox').find((control) =>
+        control.textContent?.includes('All Clinics'),
+      );
+      expect(clinicFilter?.textContent?.trim()).toBe('All Clinics');
+    });
+  });
+
+  it('can hide room status KPI cards when embedded in a facility overview', () => {
+    render(createElement(RoomsAdminManager, { showHeader: false, showStats: false }));
+
+    expect(screen.queryByText('Total', { exact: true })).toBeNull();
   });
 
   it('relabels rooms from the shared clinic list without refetching rooms or facilities', async () => {

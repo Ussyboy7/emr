@@ -4,14 +4,13 @@ from organization.models import Clinic, OutpatientClinicType, FacilityOutpatient
 
 CLINICS = [
     {"name": "Bode Thomas Clinic", "code": "BODE-THOMAS", "location": "Bode Thomas, Surulere, Lagos", "phone": "+234-1-1234567", "email": "bode.thomas@npa.gov.ng"},
+    {"name": "Lagos Port Complex Clinic", "code": "LPC", "location": "Apapa Port Complex, Lagos", "phone": "", "email": ""},
     {"name": "Tincan Island Port Clinic", "code": "TINCAN", "location": "Tincan Island Port, Lagos", "phone": "+234-1-2345678", "email": "tincan.clinic@npa.gov.ng"},
-    {"name": "Apapa Port Clinic", "code": "APAPA", "location": "Apapa Port Complex, Lagos", "phone": "+234-1-3456789", "email": "apapa.clinic@npa.gov.ng"},
     {"name": "Rivers Port Clinic", "code": "RIVERS", "location": "Rivers Port Complex, Port Harcourt", "phone": "+234-84-123456", "email": "rivers.clinic@npa.gov.ng"},
     {"name": "Onne Port Clinic", "code": "ONNE", "location": "Onne Port Complex, Rivers", "phone": "+234-84-234567", "email": "onne.clinic@npa.gov.ng"},
     {"name": "Delta Port Clinic", "code": "DELTA", "location": "Delta Ports, Warri", "phone": "+234-53-123456", "email": "delta.clinic@npa.gov.ng"},
     {"name": "Calabar Port Clinic", "code": "CALABAR", "location": "Calabar Port, Cross River", "phone": "+234-87-123456", "email": "calabar.clinic@npa.gov.ng"},
     {"name": "Lekki Port Clinic", "code": "LEKKI", "location": "Lekki Deep Sea Port, Lagos", "phone": "+234-1-4567890", "email": "lekki.clinic@npa.gov.ng"},
-    {"name": "HQ Clinic (Marina)", "code": "HQ-MARINA", "location": "NPA Headquarters, Marina, Lagos", "phone": "+234-1-5678901", "email": "hq.clinic@npa.gov.ng"},
 ]
 
 
@@ -31,7 +30,7 @@ class Command(BaseCommand):
                 "location": data.get("location", ""),
                 "phone": data.get("phone", ""),
                 "email": data.get("email", ""),
-                "default_processing_clinic": bode_thomas if data["code"] in {"APAPA", "TINCAN"} else None,
+                "default_processing_clinic": bode_thomas if data["code"] in {"LPC", "TINCAN"} else None,
             }
             clinic, created = Clinic.objects.update_or_create(
                 code=data["code"],

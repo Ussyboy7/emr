@@ -3,24 +3,22 @@ from __future__ import annotations
 
 from datetime import date
 
-from django.db.models import Q, Value
+from django.db.models import Count, Q, Value
 from django.db.models.functions import ExtractYear
 from django.utils import timezone
 
 from patients.models import Patient
+from reports.patient_buckets import CATEGORY_KEYS, category_filter
 
-MR_PATIENT_CATEGORY_ROWS: list[tuple[int, str, Q]] = [
-    (1, "Officers", Q(category="employee", employee_type__icontains="officer")),
-    (2, "Staff", Q(category="employee") & ~Q(employee_type__icontains="officer")),
-    (
-        3,
-        "Employee Dependents",
-        Q(category="dependent") & ~Q(dependent_type__icontains="retiree"),
-    ),
-    (4, "Retirees", Q(category="retiree")),
-    (5, "Retiree Dependents", Q(category="dependent", dependent_type__icontains="retiree")),
-    (6, "Non-NPA", Q(category="nonnpa")),
-]
+# Display labels per bucket, matching the MR category wording on this page.
+_BUCKET_LABELS = {
+    "officers": "Officers",
+    "staff": "Staff",
+    "employee_dependants": "Employee Dependents",
+    "retirees": "Retirees",
+    "retiree_dependents": "Retiree Dependents",
+    "non_npa": "Non-NPA",
+}
 
 GENDER_ROWS = [
     ("male", "Male"),
@@ -64,18 +62,39 @@ def build_patient_demographics_report(
         period_start=period_start,
         period_end=period_end,
     )
-    total = cohort.count()
+    aged = cohort.annotate(age=ExtractYear(Value(today)) - ExtractYear("date_of_birth"))
+
+    # One conditional aggregate answers every category / gender / age bucket.
+    aggregates: dict[str, Count] = {"total": Count("id")}
+    for key in CATEGORY_KEYS:
+        aggregates[f"cat_{key}"] = Count("id", filter=category_filter(key))
+    for key, _ in GENDER_ROWS:
+        aggregates[f"gender_{key}"] = Count("id", filter=Q(gender=key))
+    for key, filt in AGE_ROWS:
+        aggregates[f"age_{key}"] = Count("id", filter=filt)
+    for choice, _ in Patient.CATEGORY_CHOICES:
+        aggregates[f"raw_{choice}"] = Count("id", filter=Q(category=choice))
+    counts = aged.aggregate(**aggregates)
+
+    total = counts["total"]
+    male = counts["gender_male"]
+    female = counts["gender_female"]
+    other = counts["gender_other"]
 
     category_breakdown = []
-    categorized = Q()
-    for sn, label, filt in MR_PATIENT_CATEGORY_ROWS:
-        categorized |= filt
-        count = cohort.filter(filt).count()
+    categorized = 0
+    for sn, key in enumerate(CATEGORY_KEYS, start=1):
+        count = counts[f"cat_{key}"]
+        categorized += count
         category_breakdown.append(
-            {"sn": sn, "category": label, "count": count, "percentage": _pct(count, total)}
+            {
+                "sn": sn,
+                "category": _BUCKET_LABELS[key],
+                "count": count,
+                "percentage": _pct(count, total),
+            }
         )
-
-    other_count = cohort.exclude(categorized).count()
+    other_count = total - categorized
     if other_count > 0:
         category_breakdown.append(
             {
@@ -86,19 +105,16 @@ def build_patient_demographics_report(
             }
         )
 
-    employees = cohort.filter(category="employee").count()
-    non_employees = total - employees
-    male = cohort.filter(gender="male").count()
-    female = cohort.filter(gender="female").count()
+    employees = counts["cat_officers"] + counts["cat_staff"]
 
     gender_breakdown = []
     for key, label in GENDER_ROWS:
-        count = cohort.filter(gender=key).count()
+        count = counts[f"gender_{key}"]
         if count > 0:
             gender_breakdown.append(
                 {"key": key, "label": label, "count": count, "percentage": _pct(count, total)}
             )
-    gender_unknown = total - male - female - cohort.filter(gender="other").count()
+    gender_unknown = total - male - female - other
     if gender_unknown > 0:
         gender_breakdown.append(
             {
@@ -109,11 +125,10 @@ def build_patient_demographics_report(
             }
         )
 
-    aged = cohort.annotate(age=ExtractYear(Value(today)) - ExtractYear("date_of_birth"))
     age_breakdown = []
     age_assigned = 0
-    for key, filt in AGE_ROWS:
-        count = aged.filter(filt).count()
+    for key, _ in AGE_ROWS:
+        count = counts[f"age_{key}"]
         age_assigned += count
         age_breakdown.append(
             {"key": key, "label": key.replace("-", "–"), "count": count, "percentage": _pct(count, total)}
@@ -129,10 +144,15 @@ def build_patient_demographics_report(
             }
         )
 
+    blood_counts = {
+        row["blood_group"]: row["count"]
+        for row in cohort.values("blood_group").annotate(count=Count("id"))
+        if row["blood_group"]
+    }
     blood_breakdown = []
     recorded_blood = 0
     for bg, _ in Patient.BLOOD_GROUP_CHOICES:
-        count = cohort.filter(blood_group=bg).count()
+        count = blood_counts.get(bg, 0)
         if count > 0:
             recorded_blood += count
             blood_breakdown.append({"label": bg, "count": count, "percentage": _pct(count, total)})
@@ -146,10 +166,6 @@ def build_patient_demographics_report(
             }
         )
 
-    legacy_by_category = {
-        choice: cohort.filter(category=choice).count() for choice, _ in Patient.CATEGORY_CHOICES
-    }
-
     return {
         "cohort_mode": cohort_mode,
         "period_start": period_start.isoformat(),
@@ -157,7 +173,7 @@ def build_patient_demographics_report(
         "summary": {
             "total_patients": total,
             "total_employees": employees,
-            "total_non_employees": non_employees,
+            "total_non_employees": total - employees,
             "total_male": male,
             "total_female": female,
             "blood_group_recorded": recorded_blood,
@@ -166,9 +182,11 @@ def build_patient_demographics_report(
         "gender_breakdown": gender_breakdown,
         "age_breakdown": age_breakdown,
         "blood_group_breakdown": blood_breakdown,
-        "by_category": legacy_by_category,
-        "by_gender": {g: cohort.filter(gender=g).count() for g, _ in Patient.GENDER_CHOICES},
-        "by_age_group": {row["key"]: row["count"] for row in age_breakdown if row["key"] != "unknown"},
-        "by_blood_group": {bg: cohort.filter(blood_group=bg).count() for bg, _ in Patient.BLOOD_GROUP_CHOICES},
+        "by_category": {choice: counts[f"raw_{choice}"] for choice, _ in Patient.CATEGORY_CHOICES},
+        "by_gender": {key: counts[f"gender_{key}"] for key, _ in GENDER_ROWS},
+        "by_age_group": {key: counts[f"age_{key}"] for key, _ in AGE_ROWS},
+        "by_blood_group": {
+            bg: blood_counts.get(bg, 0) for bg, _ in Patient.BLOOD_GROUP_CHOICES
+        },
         "total_patients": total,
     }

@@ -383,6 +383,10 @@ class PatientAdmission(models.Model):
         ordering = ['-admission_date']
         verbose_name = 'Patient Admission'
         verbose_name_plural = 'Patient Admissions'
+        indexes = [
+            # Observation-admission reports filter on the admission window.
+            models.Index(fields=['admission_date'], name='adm_admission_date_idx'),
+        ]
 
     def __str__(self):
         return f"Admission {self.admission_id} - {self.patient.get_full_name()}"

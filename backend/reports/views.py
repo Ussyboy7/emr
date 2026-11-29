@@ -20,7 +20,7 @@ from nursing.models import NursingOrder, Procedure
 from consultation.models import Referral, ConsultationSession, Diagnosis
 from django.db.models.functions import ExtractMonth, ExtractYear, TruncMonth, TruncDay, TruncWeek
 
-from reports.export_helpers import csv_http_response, respond_with_export
+from reports.export_helpers import csv_http_response, get_export_type, respond_with_export
 from common.openapi import document_api_view
 from common.report_period import filter_inclusive_date_range
 
@@ -480,6 +480,7 @@ class DispensedPrescriptionsReportView(views.APIView):
 
     def get(self, request):
         from reports.dispensed_prescriptions import (
+            DISPENSED_ITEMS_LIMIT,
             GROUP_BY_LABELS,
             build_prescription_period_breakdown,
         )
@@ -518,25 +519,10 @@ class DispensedPrescriptionsReportView(views.APIView):
         male_patients = prescriptions.filter(patient__gender='male').values('patient_id').distinct().count()
         female_patients = prescriptions.filter(patient__gender='female').values('patient_id').distinct().count()
 
-        # Medication lines dispensed (quantities by drug name)
         from django.db.models.functions import Coalesce
         from django.db.models import Value as DjangoValue
 
-        # Get dispensed items that have associated Dispense records
-        dispensed_item_ids = Dispense.objects.filter(
-            dispensed_at__isnull=False
-        ).values_list('prescription_item_id', flat=True).distinct()
-
-        dispensed_items_qs = PrescriptionItem.objects.select_related(
-            'medication',
-            'generic',
-            'prescription',
-        ).filter(
-            id__in=dispensed_item_ids,
-            dispensed_quantity__gt=0,
-        )
-
-        # Filter by dispense date
+        # Medication lines dispensed in the period, grouped by drug name and unit.
         dispense_ids = filter_inclusive_date_range(
             Dispense.objects.all(), "dispensed_at", period_start, period_end
         )
@@ -545,20 +531,31 @@ class DispensedPrescriptionsReportView(views.APIView):
                 prescription_item__prescription__location_clinic_id=org_facility_id
             )
         dispense_ids = dispense_ids.values_list('prescription_item_id', flat=True).distinct()
-        dispensed_items_qs = dispensed_items_qs.filter(id__in=dispense_ids)
 
-        dispensed_items_rows = (
+        dispensed_items_qs = PrescriptionItem.objects.select_related(
+            'medication',
+            'generic',
+            'prescription',
+        ).filter(
+            id__in=dispense_ids,
+            dispensed_quantity__gt=0,
+        )
+
+        dispensed_items_aggregate = (
             dispensed_items_qs
             .annotate(
                 item_name=Coalesce('medication__name', 'generic__name', DjangoValue('Unknown')),
             )
             .values('item_name', 'unit')
             .annotate(total_dispensed_quantity=Sum('dispensed_quantity'))
-            .order_by('-total_dispensed_quantity', 'item_name')[:200]
+            .order_by('-total_dispensed_quantity', 'item_name')
         )
+        dispensed_items_total = dispensed_items_aggregate.count()
 
         dispensed_items = []
-        for idx, row in enumerate(dispensed_items_rows, 1):
+        for idx, row in enumerate(
+            dispensed_items_aggregate[:DISPENSED_ITEMS_LIMIT], 1
+        ):
             dispensed_items.append({
                 'sn': idx,
                 'medication': row.get('item_name') or 'Unknown',
@@ -570,13 +567,17 @@ class DispensedPrescriptionsReportView(views.APIView):
             'group_by': group_by,
             'group_by_label': GROUP_BY_LABELS[group_by],
             'summary': {
+                # Prescriptions are counted one per dispensed order; patient
+                # counts are reported separately in ``total_patients``.
                 'total': total,
                 'total_patients': total_patients,
                 'total_male': male_patients,
                 'total_female': female_patients,
-                'grand_total': total_patients,
             },
             'dispensed_items': dispensed_items,
+            'dispensed_items_total': dispensed_items_total,
+            'dispensed_items_limit': DISPENSED_ITEMS_LIMIT,
+            'dispensed_items_truncated': dispensed_items_total > DISPENSED_ITEMS_LIMIT,
         }
         return respond_with_export(
             request,
@@ -680,7 +681,12 @@ class ServicesActivitiesReportView(views.APIView):
             period_end,
         ).select_related("patient")
         if org_facility_id is not None:
-            sick_leave_qs = sick_leave_qs.filter(issued_by__location_clinic_id=org_facility_id)
+            # Certificates carry no visit; scope them the way the certificate
+            # module does (patient's facility), not by the issuing user's
+            # current clinic — staff move between facilities.
+            sick_leave_qs = sick_leave_qs.filter(
+                patient__location_clinic_id=org_facility_id
+            )
         sick_leave_male = gender_event_counts(sick_leave_qs, "male")
         sick_leave_female = gender_event_counts(sick_leave_qs, "female")
         sick_leave = sick_leave_male + sick_leave_female
@@ -738,7 +744,13 @@ class ServicesActivitiesReportView(views.APIView):
         ]
 
         total = sum(c["count"] for c in categories)
-        total_male, total_female = distinct_patient_gender_counts(
+        # Rows and percentages are service events; keep the headline gender
+        # numbers on the same basis so male + female == total.
+        total_male = sum(c["male"] for c in categories)
+        total_female = sum(c["female"] for c in categories)
+        # Distinct people are a separate measure and must not be mixed into the
+        # event totals above; expose them under their own keys.
+        total_male_patients, total_female_patients = distinct_patient_gender_counts(
             injections_qs,
             dressing_qs,
             sick_leave_qs,
@@ -754,6 +766,9 @@ class ServicesActivitiesReportView(views.APIView):
                 "total": total,
                 "total_male": total_male,
                 "total_female": total_female,
+                "total_patients": total_male_patients + total_female_patients,
+                "total_male_patients": total_male_patients,
+                "total_female_patients": total_female_patients,
             },
         }
         return respond_with_export(
@@ -761,161 +776,6 @@ class ServicesActivitiesReportView(views.APIView):
             report,
             filename_prefix="services_activities",
             title="Services and Activities",
-        )
-
-
-@document_api_view(tag="Reports", summary="Clinic attendance report")
-class ClinicAttendanceReportView(views.APIView):
-    """Generate clinic attendance report by clinic type."""
-    
-    def get(self, request):
-        clinic_type = request.query_params.get('clinic_type', '')
-        period_start, period_end = _period_bounds_from_request(
-            request, default_to_current_year=True
-        )
-
-        # Filter visits by clinic (OPD type) and org-clinic tenant scope
-        history_queryset = _scope_visits_by_org_clinic(
-            request,
-            Visit.objects.filter(
-                status__in=['completed', 'in_progress'],
-                clinic__icontains=clinic_type,
-            ),
-        ).select_related('patient')
-        visits_queryset = history_queryset.filter(
-            date__gte=period_start,
-            date__lte=period_end,
-        )
-        lifecycle_summary = _build_visit_lifecycle_summary(
-            period_visits_queryset=visits_queryset,
-            history_visits_queryset=history_queryset,
-            start_date=period_start,
-            end_date=period_end,
-        )
-        
-        # Category breakdown (same structure as Attendance Summary for consistency)
-        employee_visits = visits_queryset.filter(patient__category='employee')
-        officers_visits = employee_visits.exclude(
-            patient__employee_type__isnull=True
-        ).exclude(
-            patient__employee_type=''
-        ).filter(
-            patient__employee_type__icontains='officer'
-        )
-        staff_visits = employee_visits.exclude(
-            patient__employee_type__icontains='officer'
-        )
-
-        dependents_visits = visits_queryset.filter(patient__category='dependent')
-        emp_dep_visits = dependents_visits.exclude(
-            patient__dependent_type__isnull=True
-        ).filter(
-            patient__dependent_type__icontains='employee'
-        )
-        ret_dep_visits = dependents_visits.exclude(
-            patient__dependent_type__isnull=True
-        ).filter(
-            patient__dependent_type__icontains='retiree'
-        )
-        nonnpa_visits = visits_queryset.filter(patient__category='nonnpa')
-        retiree_visits = visits_queryset.filter(patient__category='retiree')
-
-        officers_count = officers_visits.values('patient').distinct().count()
-        officers_male = officers_visits.filter(patient__gender='male').values('patient').distinct().count()
-        officers_female = officers_visits.filter(patient__gender='female').values('patient').distinct().count()
-
-        staff_count = staff_visits.values('patient').distinct().count()
-        staff_male = staff_visits.filter(patient__gender='male').values('patient').distinct().count()
-        staff_female = staff_visits.filter(patient__gender='female').values('patient').distinct().count()
-
-        emp_dep_count = emp_dep_visits.values('patient').distinct().count()
-        emp_dep_male = emp_dep_visits.filter(patient__gender='male').values('patient').distinct().count()
-        emp_dep_female = emp_dep_visits.filter(patient__gender='female').values('patient').distinct().count()
-
-        ret_dep_count = ret_dep_visits.values('patient').distinct().count()
-        ret_dep_male = ret_dep_visits.filter(patient__gender='male').values('patient').distinct().count()
-        ret_dep_female = ret_dep_visits.filter(patient__gender='female').values('patient').distinct().count()
-
-        nonnpa_count = nonnpa_visits.values('patient').distinct().count()
-        nonnpa_male = nonnpa_visits.filter(patient__gender='male').values('patient').distinct().count()
-        nonnpa_female = nonnpa_visits.filter(patient__gender='female').values('patient').distinct().count()
-
-        retiree_count = retiree_visits.values('patient').distinct().count()
-        retiree_male = retiree_visits.filter(patient__gender='male').values('patient').distinct().count()
-        retiree_female = retiree_visits.filter(patient__gender='female').values('patient').distinct().count()
-
-        total_employee = officers_count + staff_count
-        total_non_employee = emp_dep_count + ret_dep_count + nonnpa_count + retiree_count
-        grand_total = total_employee + total_non_employee
-        total_male = officers_male + staff_male + emp_dep_male + ret_dep_male + nonnpa_male + retiree_male
-        total_female = officers_female + staff_female + emp_dep_female + ret_dep_female + nonnpa_female + retiree_female
-
-        categories = [
-            {
-                'sn': 1,
-                'category': 'Officers',
-                'male': officers_male,
-                'female': officers_female,
-                'total': officers_count,
-                'percentage': round((officers_count / grand_total * 100) if grand_total > 0 else 0, 1)
-            },
-            {
-                'sn': 2,
-                'category': 'Staff',
-                'male': staff_male,
-                'female': staff_female,
-                'total': staff_count,
-                'percentage': round((staff_count / grand_total * 100) if grand_total > 0 else 0, 1)
-            },
-            {
-                'sn': 3,
-                'category': 'Employee Dependents',
-                'male': emp_dep_male,
-                'female': emp_dep_female,
-                'total': emp_dep_count,
-                'percentage': round((emp_dep_count / grand_total * 100) if grand_total > 0 else 0, 1)
-            },
-            {
-                'sn': 4,
-                'category': 'Retirees',
-                'male': retiree_male,
-                'female': retiree_female,
-                'total': retiree_count,
-                'percentage': round((retiree_count / grand_total * 100) if grand_total > 0 else 0, 1)
-            },
-            {
-                'sn': 5,
-                'category': 'Retiree Dependents',
-                'male': ret_dep_male,
-                'female': ret_dep_female,
-                'total': ret_dep_count,
-                'percentage': round((ret_dep_count / grand_total * 100) if grand_total > 0 else 0, 1)
-            },
-            {
-                'sn': 6,
-                'category': 'Non-NPA',
-                'male': nonnpa_male,
-                'female': nonnpa_female,
-                'total': nonnpa_count,
-                'percentage': round((nonnpa_count / grand_total * 100) if grand_total > 0 else 0, 1)
-            },
-        ]
-        report = {
-            'data': categories,
-            'summary': {
-                'total_employee': total_employee,
-                'total_non_employee': total_non_employee,
-                'total_male': total_male,
-                'total_female': total_female,
-                'grand_total': grand_total,
-                **lifecycle_summary,
-            }
-        }
-        return respond_with_export(
-            request,
-            report,
-            filename_prefix="clinic_attendance",
-            title="Clinic Attendance",
         )
 
 
@@ -1265,14 +1125,19 @@ class EscortLogReportView(views.APIView):
     """Patients escorted from ward to external facilities."""
 
     def get(self, request):
-        from reports.escort_log_report import build_escort_log_report
+        from reports.escort_log_report import ESCORT_LOG_ROW_LIMIT, build_escort_log_report
 
+        # CSV is an archival extract: export every escort, not just the UI's
+        # capped table. JSON/PDF keep the cap and report it in the summary.
+        row_limit = None if get_export_type(request) == "csv" else ESCORT_LOG_ROW_LIMIT
         period_start, period_end = _period_bounds_from_request(request)
         report = build_escort_log_report(
             period_start,
             period_end,
             status_filter=request.query_params.get("status") or "",
             outcome_filter=request.query_params.get("outcome") or "",
+            org_facility_id=_org_clinic_scope(request),
+            row_limit=row_limit,
         )
         return respond_with_export(
             request,
@@ -1337,14 +1202,17 @@ class NewRegistrationsReportView(views.APIView):
         for category, _ in Patient.CATEGORY_CHOICES:
             by_category[category] = qs.filter(category=category).count()
 
-        # First-time vs paper-record breakdown (registration checkbox)
+        # Genuine first-time registrations vs patients backfilled from paper
+        # records. The register was bulk-loaded on 2026-04-22/23, so the two
+        # must never be reported as one "new registrations" total.
         first_time_patients = qs.filter(is_first_time_patient=True).count()
-        paper_record_patients = total - first_time_patients
+        backfilled_patients = total - first_time_patients
         by_category_first_time = {}
+        by_category_backfilled = {}
         for category, _ in Patient.CATEGORY_CHOICES:
-            by_category_first_time[category] = qs.filter(
-                category=category, is_first_time_patient=True
-            ).count()
+            first_time = qs.filter(category=category, is_first_time_patient=True).count()
+            by_category_first_time[category] = first_time
+            by_category_backfilled[category] = by_category[category] - first_time
 
         # Facility breakdown (registered-at facility), org-wide by default.
         by_facility_rows = (
@@ -1363,29 +1231,43 @@ class NewRegistrationsReportView(views.APIView):
         )
         by_facility = [{'facility': r['location_clinic__name'], 'count': r['count']} for r in by_facility_rows]
 
-        # Daily breakdown
+        # Daily breakdown, split so a backfill day cannot look like demand.
         daily_qs = (
             qs.annotate(registration_date=TruncDay('created_at'))
             .values('registration_date', 'category')
-            .annotate(count=Count('id'))
+            .annotate(
+                count=Count('id'),
+                first_time=Count('id', filter=Q(is_first_time_patient=True)),
+            )
             .order_by('registration_date', 'category')
         )
         daily_data = []
         for row in daily_qs:
             reg_date = row['registration_date']
+            first_time = row['first_time'] or 0
             daily_data.append({
                 'date': reg_date.date().isoformat() if reg_date else None,
                 'category': row['category'],
                 'count': row['count'],
+                'first_time': first_time,
+                'backfilled': (row['count'] or 0) - first_time,
             })
         report = {
             'total': total,
-            'by_category': by_category,
             'first_time_patients': first_time_patients,
-            'paper_record_patients': paper_record_patients,
+            'backfilled_patients': backfilled_patients,
+            # Kept for older clients: paper-record patients == backfilled.
+            'paper_record_patients': backfilled_patients,
+            'by_category': by_category,
             'by_category_first_time': by_category_first_time,
+            'by_category_backfilled': by_category_backfilled,
             'by_facility': by_facility,
             'daily_data': daily_data,
+            'summary': {
+                'new_registrations': first_time_patients,
+                'backfilled_patients': backfilled_patients,
+                'total_records': total,
+            },
             'start_date': period_start.isoformat(),
             'end_date': period_end.isoformat(),
         }
@@ -1793,6 +1675,7 @@ class AttendanceStatisticsReportView(views.APIView):
             attendable_visits_queryset,
             build_attendance_statistics_csv,
             build_attendance_statistics_report,
+            visits_for_clinic_queryset,
         )
         from reports.attendance_statistics_pdf import build_attendance_statistics_pdf
 
@@ -1828,13 +1711,22 @@ class AttendanceStatisticsReportView(views.APIView):
             date__gte=period_start,
             date__lte=period_end,
         )
+        if report.get("clinic_filter"):
+            # The matrix is one clinic's slice, so its patient lifecycle KPIs
+            # must count only visits that attended that clinic.
+            history_qs = visits_for_clinic_queryset(history_qs, report["clinic_filter"])
+            period_qs = visits_for_clinic_queryset(period_qs, report["clinic_filter"])
         lifecycle = _build_visit_lifecycle_summary(
             period_visits_queryset=period_qs,
             history_visits_queryset=history_qs,
             start_date=period_start,
             end_date=period_end,
         )
-        report["summary"] = lifecycle
+        report["summary"] = {
+            **lifecycle,
+            "scope": "clinic" if report.get("clinic_filter") else "all_clinics",
+            "clinic_type": report.get("clinic_filter"),
+        }
 
         user = request.user
         generated_by = ""

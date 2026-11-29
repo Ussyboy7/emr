@@ -1,6 +1,7 @@
 """Referral volume and retainership hospital pivot for MR reports."""
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -48,10 +49,29 @@ def _status_filter_keys(canonical: str) -> tuple[str, ...]:
     return tuple(keys)
 
 
+def normalize_facility_text(name: str | None) -> str:
+    """Canonical key for free-typed facility names.
+
+    Merges case, spacing and punctuation variants ("Mari Gold hosspital" and
+    "MARI GOLD HOSPITAL" collapse) but never merges genuinely different names.
+    Registered partners are matched by id, not by this key.
+    """
+    cleaned = re.sub(r"[^a-z0-9 ]+", " ", (name or "").lower())
+    return " ".join(cleaned.split())
+
+
 def _facility_display_name(referral: Referral) -> str:
     if referral.facility_partner_id and referral.facility_partner:
         return referral.facility_partner.name
     return (referral.facility or "").strip() or "Unregistered facility"
+
+
+def _facility_key(referral: Referral) -> tuple[str, str]:
+    """Grouping key: registered partner id first, normalised text otherwise."""
+    if referral.facility_partner_id:
+        return ("partner", str(referral.facility_partner_id))
+    text = normalize_facility_text(referral.facility)
+    return ("text", text) if text else ("none", "")
 
 
 class _ReferralNewness:
@@ -65,7 +85,7 @@ class _ReferralNewness:
 
     def __init__(self, referrals, org_facility_id: int | None = None):
         self._partner_times: dict[tuple[int, int], list] = defaultdict(list)
-        self._name_times: dict[tuple[int, str], list] = defaultdict(list)
+        self._name_times: dict[tuple[str, ...], list] = defaultdict(list)
 
         patient_ids = {r.patient_id for r in referrals if r.patient_id is not None}
         if not patient_ids:
@@ -88,12 +108,10 @@ class _ReferralNewness:
             patient_id = row["patient_id"]
             if row["facility_partner_id"]:
                 self._partner_times[(patient_id, row["facility_partner_id"])].append(referred_at)
-            facility_name = (row["facility"] or "").lower()
-            if facility_name:
-                self._name_times[(patient_id, facility_name)].append(referred_at)
-            partner_name = (row["facility_partner__name"] or "").lower()
-            if partner_name:
-                self._name_times[(patient_id, partner_name)].append(referred_at)
+            for raw_name in (row["facility"], row["facility_partner__name"]):
+                key = normalize_facility_text(raw_name)
+                if key:
+                    self._name_times[(patient_id, key)].append(referred_at)
 
         # Only the earliest earlier referral matters; keep the lists sorted so
         # each classification is a single comparison.
@@ -103,16 +121,32 @@ class _ReferralNewness:
             times.sort()
 
     def is_new(self, referral: Referral) -> bool:
-        """True when no non-cancelled earlier referral matches patient + facility."""
+        """True when no non-cancelled earlier referral matches patient + facility.
+
+        A registered partner matches by id and by normalised name, so a
+text-only history entry still suppresses a later "new" referral.
+        """
         if referral.patient_id is None:
             return True
+        candidates: list[tuple] = []
         if referral.facility_partner_id:
-            times = self._partner_times.get((referral.patient_id, referral.facility_partner_id))
-            return not (times and times[0] < referral.referred_at)
-        if not (referral.facility or "").strip():
+            candidates.append((referral.patient_id, referral.facility_partner_id))
+        name_keys = {
+            normalize_facility_text(referral.facility),
+            normalize_facility_text(
+                referral.facility_partner.name if referral.facility_partner_id else None
+            ),
+        }
+        for key in name_keys:
+            if key:
+                candidates.append((referral.patient_id, key))
+        if not candidates:
             return True
-        times = self._name_times.get((referral.patient_id, (referral.facility or "").lower()))
-        return not (times and times[0] < referral.referred_at)
+        for candidate in candidates:
+            times = self._partner_times.get(candidate) or self._name_times.get(candidate)
+            if times and times[0] < referral.referred_at:
+                return False
+        return True
 
 
 def _is_new_referral(referral: Referral, org_facility_id: int | None = None) -> bool:
@@ -142,23 +176,45 @@ def build_retainership_pivot(
     referral_list = list(referrals)
     newness = _ReferralNewness(referral_list, org_facility_id=org_facility_id)
 
-    pivot: dict[str, dict[str, int]] = {}
+    # Fold free-text referrals into a catalog partner when the text matches a
+    # partner's name; registered partners stay keyed by id.
+    partner_keys_by_name: dict[str, tuple[str, str]] = {}
     for referral in referral_list:
-        name = _facility_display_name(referral)
-        if name not in pivot:
-            pivot[name] = {"new": 0, "follow_up": 0, "total": 0}
+        if referral.facility_partner_id:
+            name_key = normalize_facility_text(referral.facility_partner.name)
+            if name_key:
+                partner_keys_by_name[name_key] = ("partner", str(referral.facility_partner_id))
+
+    def key_for(referral: Referral) -> tuple[str, str]:
+        key = _facility_key(referral)
+        if key[0] == "text":
+            return partner_keys_by_name.get(key[1], key)
+        return key
+
+    pivot: dict[tuple[str, str], dict] = {}
+    for referral in referral_list:
+        key = key_for(referral)
+        if key not in pivot:
+            pivot[key] = {
+                "facility": _facility_display_name(referral),
+                "new": 0,
+                "follow_up": 0,
+                "total": 0,
+            }
         if newness.is_new(referral):
-            pivot[name]["new"] += 1
+            pivot[key]["new"] += 1
         else:
-            pivot[name]["follow_up"] += 1
-        pivot[name]["total"] += 1
+            pivot[key]["follow_up"] += 1
+        pivot[key]["total"] += 1
 
     rows = []
-    for sn, (facility, counts) in enumerate(sorted(pivot.items(), key=lambda x: (-x[1]["total"], x[0])), start=1):
+    for sn, counts in enumerate(
+        sorted(pivot.values(), key=lambda x: (-x["total"], x["facility"])), start=1
+    ):
         rows.append(
             {
                 "sn": sn,
-                "facility": facility,
+                "facility": counts["facility"],
                 "new": counts["new"],
                 "follow_up": counts["follow_up"],
                 "total": counts["total"],

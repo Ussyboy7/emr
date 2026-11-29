@@ -64,18 +64,24 @@ def _section_story(section: dict) -> list:
         return story
 
     if key == "disease_pattern_compared":
-        labels = report.get("period_labels") or []
         rows = report.get("data") or []
         if not rows:
             story.append(body_paragraph("No data."))
             return story
-        headers = ["S/N", "Code", "Description", *labels]
+        # Columns are keyed by period start; labels only name the header.
+        columns = [
+            (period.get("key"), period.get("label"))
+            for period in (report.get("summary") or {}).get("periods") or []
+        ]
+        if not columns:
+            columns = [(label, label) for label in report.get("period_labels") or []]
+        headers = ["S/N", "Code", "Description", *[label for _, label in columns]]
         table_rows = []
         for row in rows:
             cells = [row.get("sn"), row.get("code"), row.get("description")]
             periods = row.get("periods") or {}
-            for label in labels:
-                cells.append((periods.get(label) or {}).get("total", 0))
+            for column_key, _label in columns:
+                cells.append((periods.get(column_key) or {}).get("total", 0))
             table_rows.append(cells)
         story.append(_table_from_rows(headers, table_rows))
         return story

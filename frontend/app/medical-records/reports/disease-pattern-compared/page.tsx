@@ -32,14 +32,20 @@ interface ComparedRow {
   code: string;
   description: string;
   diagnosis: string;
+  // Keyed by period start (ISO date), not by display label.
   periods: Record<string, PeriodCell>;
+}
+
+interface PeriodColumn {
+  key: string;
+  label: string;
 }
 
 export default function DiseasePatternComparedReport() {
   const { ready, handleAuthError } = useMedicalRecordsPageAuth();
   const period = useMrReportPeriod("monthly");
   const [data, setData] = useState<ComparedRow[]>([]);
-  const [labels, setLabels] = useState<string[]>([]);
+  const [columns, setColumns] = useState<PeriodColumn[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState("");
   const [limit, setLimit] = useState("20");
@@ -79,19 +85,28 @@ export default function DiseasePatternComparedReport() {
     const seq = ++requestSeqRef.current;
     setIsLoading(true);
     try {
-      const res = await apiFetch<{ data: ComparedRow[]; period_labels: string[]; summary: { ranking_count: number } }>(
-        `/reports/disease-pattern-compared/?${params.toString()}`
-      );
+      const res = await apiFetch<{
+        data: ComparedRow[];
+        period_labels: string[];
+        summary: {
+          ranking_count: number;
+          periods?: { key?: string; label: string; period_start: string }[];
+        };
+      }>(`/reports/disease-pattern-compared/?${params.toString()}`);
       if (seq !== requestSeqRef.current) return;
+      const periods = res.summary?.periods ?? [];
+      const nextColumns: PeriodColumn[] = periods.length
+        ? periods.map((p) => ({ key: p.key ?? p.period_start, label: p.label }))
+        : (res.period_labels ?? []).map((label) => ({ key: label, label }));
       setData(res.data ?? []);
-      setLabels(res.period_labels ?? []);
+      setColumns(nextColumns);
       setTotalCount(res.summary?.ranking_count ?? res.data?.length ?? 0);
     } catch (e: unknown) {
       if (seq !== requestSeqRef.current) return;
       if (handleAuthError(e)) return;
       toast.error(e instanceof Error ? e.message : "Failed to load report");
       setData([]);
-      setLabels([]);
+      setColumns([]);
       setTotalCount(0);
     } finally {
       if (seq === requestSeqRef.current) setIsLoading(false);
@@ -224,8 +239,8 @@ export default function DiseasePatternComparedReport() {
                         <th className="text-left p-3">S/N</th>
                         <th className="text-left p-3">Code</th>
                         <th className="text-left p-3">Description</th>
-                        {labels.map((label) => (
-                          <th key={label} className="text-right p-3">{label}</th>
+                        {columns.map((column) => (
+                          <th key={column.key} className="text-right p-3">{column.label}</th>
                         ))}
                       </tr>
                     </thead>
@@ -235,9 +250,9 @@ export default function DiseasePatternComparedReport() {
                           <td className="p-3">{row.sn}</td>
                           <td className="p-3 font-mono">{row.code}</td>
                           <td className="p-3">{row.description}</td>
-                          {labels.map((label) => (
-                            <td key={label} className="p-3 text-right">
-                              {row.periods[label]?.total ?? 0}
+                          {columns.map((column) => (
+                            <td key={column.key} className="p-3 text-right">
+                              {row.periods[column.key]?.total ?? 0}
                             </td>
                           ))}
                         </tr>

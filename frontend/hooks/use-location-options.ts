@@ -12,6 +12,21 @@ export interface LocationOption {
   id: number;
 }
 
+export function getLocationOptionsPlaceholder({
+  loading,
+  error,
+  locations,
+}: {
+  loading: boolean;
+  error: string | null;
+  locations: LocationOption[];
+}): string {
+  if (loading) return 'Loading clinic facilities…';
+  if (error) return 'Unable to load clinic facilities';
+  if (locations.length === 0) return 'No active clinic facilities—add clinics in Admin';
+  return 'Select location';
+}
+
 /**
  * Fetches facility (site) options from organization.Clinic — Admin → Facilities & Departments.
  * Use for Create Visit, New Patient, Edit Visit/Patient, Admin Rooms - replaces hardcoded NPA locations.

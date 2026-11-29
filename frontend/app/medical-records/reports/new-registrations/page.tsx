@@ -24,14 +24,18 @@ interface DailyRow {
   date: string;
   category: string;
   count: number;
+  first_time?: number;
+  backfilled?: number;
 }
 
 interface NewRegs {
   total: number;
   by_category: Record<string, number>;
   first_time_patients?: number;
+  backfilled_patients?: number;
   paper_record_patients?: number;
   by_category_first_time?: Record<string, number>;
+  by_category_backfilled?: Record<string, number>;
   daily_data: DailyRow[];
   start_date: string | null;
   end_date: string | null;
@@ -89,19 +93,31 @@ export default function NewRegistrationsReport() {
 
   // Group daily_data by date for table view
   const dailyTotals = useMemo(() => {
-    if (!data) return [] as { date: string; total: number; by_cat: Record<string, number> }[];
-    const map: Record<string, { total: number; by_cat: Record<string, number> }> = {};
+    type Day = {
+      date: string;
+      total: number;
+      new_count: number;
+      backfilled: number;
+      by_cat: Record<string, number>;
+    };
+    if (!data) return [] as Day[];
+    const map: Record<string, Day> = {};
     for (const row of data.daily_data) {
       if (!map[row.date]) {
-        map[row.date] = { total: 0, by_cat: {} };
+        map[row.date] = { date: row.date, total: 0, new_count: 0, backfilled: 0, by_cat: {} };
       }
+      const firstTime = row.first_time ?? 0;
       map[row.date].total += row.count;
+      map[row.date].new_count += firstTime;
+      map[row.date].backfilled += row.backfilled ?? row.count - firstTime;
       map[row.date].by_cat[row.category] = (map[row.date].by_cat[row.category] || 0) + row.count;
     }
-    return Object.entries(map)
-      .map(([date, v]) => ({ date, total: v.total, by_cat: v.by_cat }))
-      .sort((a, b) => a.date.localeCompare(b.date));
+    return Object.values(map).sort((a, b) => a.date.localeCompare(b.date));
   }, [data]);
+
+  const newRegistrations = data?.first_time_patients ?? 0;
+  const backfilledPatients =
+    data?.backfilled_patients ?? data?.paper_record_patients ?? 0;
 
 
   return (
@@ -123,7 +139,8 @@ export default function NewRegistrationsReport() {
               New Patient Registrations
             </h1>
             <p className="text-muted-foreground mt-1">
-              Patients registered in {periodLabel}
+              Patients registered in {periodLabel} — new registrations kept apart from
+              paper-record backfill
             </p>
           </div>
           <div className="flex items-center gap-2 print:hidden">
@@ -181,8 +198,13 @@ export default function NewRegistrationsReport() {
                 <CardContent className="p-4">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-muted-foreground">Total new</p>
-                      <p className="text-2xl sm:text-3xl font-bold">{data.total.toLocaleString()}</p>
+                      <p className="text-sm text-muted-foreground">New registrations</p>
+                      <p className="text-2xl sm:text-3xl font-bold">
+                        {newRegistrations.toLocaleString()}
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        First-time patients (no prior paper record)
+                      </p>
                     </div>
                     <UserPlus className="h-10 w-10 text-emerald-500 opacity-50" />
                   </div>
@@ -192,15 +214,13 @@ export default function NewRegistrationsReport() {
                 <CardContent className="p-4">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-muted-foreground">First-time patients</p>
-                      <p className="text-2xl sm:text-3xl font-bold">
-                        {(data.first_time_patients ?? 0).toLocaleString()}
-                      </p>
+                      <p className="text-sm text-muted-foreground">Register records in period</p>
+                      <p className="text-2xl sm:text-3xl font-bold">{data.total.toLocaleString()}</p>
                       <p className="text-xs text-muted-foreground mt-1">
-                        {data.total > 0 ? (((data.first_time_patients ?? 0) / data.total) * 100).toFixed(1) : "0.0"}% of total
+                        New registrations plus backfilled records
                       </p>
                     </div>
-                    <UserPlus className="h-10 w-10 text-teal-500 opacity-50" />
+                    <Users className="h-10 w-10 text-teal-500 opacity-50" />
                   </div>
                 </CardContent>
               </Card>
@@ -208,12 +228,12 @@ export default function NewRegistrationsReport() {
                 <CardContent className="p-4">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-sm text-muted-foreground">From paper records</p>
+                      <p className="text-sm text-muted-foreground">Backfilled from paper records</p>
                       <p className="text-2xl sm:text-3xl font-bold">
-                        {(data.paper_record_patients ?? 0).toLocaleString()}
+                        {backfilledPatients.toLocaleString()}
                       </p>
                       <p className="text-xs text-muted-foreground mt-1">
-                        Existing patients onboarded from manual records
+                        Existing patients onboarded from manual records, not new attendances
                       </p>
                     </div>
                     <Users className="h-10 w-10 text-amber-500 opacity-50" />
@@ -231,7 +251,8 @@ export default function NewRegistrationsReport() {
                           {data.total > 0 ? ((v / data.total) * 100).toFixed(1) : "0.0"}% of total
                         </p>
                         <p className="text-xs text-muted-foreground mt-1">
-                          {(data.by_category_first_time?.[k] ?? 0).toLocaleString()} first-time
+                          {(data.by_category_first_time?.[k] ?? 0).toLocaleString()} new ·{" "}
+                          {(data.by_category_backfilled?.[k] ?? v).toLocaleString()} backfilled
                         </p>
                       </div>
                       <Users className="h-10 w-10 text-sky-500 opacity-50" />
@@ -248,7 +269,7 @@ export default function NewRegistrationsReport() {
                   Daily breakdown — {periodLabel}
                 </CardTitle>
                 <CardDescription>
-                  {dailyTotals.length} days with new registrations
+                  {dailyTotals.length} days with registrations — new vs backfilled
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -263,6 +284,8 @@ export default function NewRegistrationsReport() {
                       <thead>
                         <tr className="border-b border-border">
                           <th className="text-left p-2 font-medium text-muted-foreground">Date</th>
+                          <th className="text-right p-2 font-medium text-muted-foreground">New</th>
+                          <th className="text-right p-2 font-medium text-muted-foreground">Backfilled</th>
                           <th className="text-right p-2 font-medium text-muted-foreground">Employee</th>
                           <th className="text-right p-2 font-medium text-muted-foreground">Retiree</th>
                           <th className="text-right p-2 font-medium text-muted-foreground">Dependent</th>
@@ -274,6 +297,8 @@ export default function NewRegistrationsReport() {
                         {dailyTotals.map((d) => (
                           <tr key={d.date} className="border-b border-border hover:bg-muted/30">
                             <td className="p-2 font-medium">{d.date}</td>
+                            <td className="p-2 text-right">{d.new_count.toLocaleString()}</td>
+                            <td className="p-2 text-right">{d.backfilled.toLocaleString()}</td>
                             <td className="p-2 text-right">{(d.by_cat.employee || 0).toLocaleString()}</td>
                             <td className="p-2 text-right">{(d.by_cat.retiree || 0).toLocaleString()}</td>
                             <td className="p-2 text-right">{(d.by_cat.dependent || 0).toLocaleString()}</td>
@@ -283,6 +308,8 @@ export default function NewRegistrationsReport() {
                         ))}
                         <tr className="border-t-2 border-border bg-muted/50 font-bold">
                           <td className="p-2">TOTAL</td>
+                          <td className="p-2 text-right">{newRegistrations.toLocaleString()}</td>
+                          <td className="p-2 text-right">{backfilledPatients.toLocaleString()}</td>
                           <td className="p-2 text-right">{(data.by_category.employee || 0).toLocaleString()}</td>
                           <td className="p-2 text-right">{(data.by_category.retiree || 0).toLocaleString()}</td>
                           <td className="p-2 text-right">{(data.by_category.dependent || 0).toLocaleString()}</td>

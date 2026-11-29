@@ -13,20 +13,18 @@ from django.db.models import Exists, OuterRef, Q
 from common.clinic_utils import normalize_clinic_name
 from organization.models import OutpatientClinicType
 from patients.models import Patient, Visit, VitalReading
+from reports.patient_buckets import (
+    CATEGORY_KEYS as _SHARED_CATEGORY_KEYS,
+    category_bucket,
+    category_filter,
+)
 
 Metric = Literal["attendance_count", "distinct_patients"]
 
 WEEKEND_ROW_KEY = "weekend_call"
 WEEKEND_ROW_LABEL = "Weekend Call"
 
-CATEGORY_KEYS = [
-    "officers",
-    "staff",
-    "employee_dependants",
-    "retirees",
-    "retiree_dependents",
-    "non_npa",
-]
+CATEGORY_KEYS = list(_SHARED_CATEGORY_KEYS)
 
 CATEGORY_LABELS = {
     "officers": "Officers",
@@ -58,19 +56,8 @@ def get_active_clinic_rows() -> list[dict[str, str]]:
 def _category_bucket_from_values(
     category: str | None, employee_type: str | None, dependent_type: str | None
 ) -> str | None:
-    if category == "employee":
-        if "officer" in (employee_type or "").lower():
-            return "officers"
-        return "staff"
-    if category == "dependent":
-        if "retiree" in (dependent_type or "").lower():
-            return "retiree_dependents"
-        return "employee_dependants"
-    if category == "retiree":
-        return "retirees"
-    if category == "nonnpa":
-        return "non_npa"
-    return None
+    """Shared MR bucket rule (see :mod:`reports.patient_buckets`)."""
+    return category_bucket(category, employee_type, dependent_type)
 
 
 def patient_category_bucket(patient: Patient) -> str | None:
@@ -87,25 +74,17 @@ def mr_category_row_filters() -> list[tuple[int, str, Q]]:
     Matches :func:`patient_category_bucket` — dependents default to employee dependants
     unless ``dependent_type`` contains retiree.
     """
+    labels = {
+        "officers": "Officers",
+        "staff": "Staff",
+        "employee_dependants": "Employee Dependents",
+        "retirees": "Retirees",
+        "retiree_dependents": "Retiree Dependents",
+        "non_npa": "Non-NPA",
+    }
     return [
-        (1, "Officers", Q(patient__category="employee", patient__employee_type__icontains="officer")),
-        (
-            2,
-            "Staff",
-            Q(patient__category="employee") & ~Q(patient__employee_type__icontains="officer"),
-        ),
-        (
-            3,
-            "Employee Dependents",
-            Q(patient__category="dependent") & ~Q(patient__dependent_type__icontains="retiree"),
-        ),
-        (4, "Retirees", Q(patient__category="retiree")),
-        (
-            5,
-            "Retiree Dependents",
-            Q(patient__category="dependent", patient__dependent_type__icontains="retiree"),
-        ),
-        (6, "Non-NPA", Q(patient__category="nonnpa")),
+        (sn, labels[key], category_filter(key, prefix="patient__"))
+        for sn, key in enumerate(_SHARED_CATEGORY_KEYS, start=1)
     ]
 
 
@@ -146,6 +125,30 @@ def attendable_visits_queryset(org_clinic_id: int | None = None):
     if org_clinic_id is not None:
         qs = qs.filter(location_clinic_id=org_clinic_id)
     return qs
+
+
+def visit_clinic_keys(values: dict) -> set[str]:
+    """Normalized clinic names one visit attended."""
+    return set(
+        _clinics_from_values(
+            values.get("completed_clinics"), values.get("clinics"), values.get("clinic")
+        )
+    )
+
+
+def visits_for_clinic_queryset(qs, clinic_filter: str):
+    """Restrict a Visit queryset to visits that attended ``clinic_filter``."""
+    key = normalize_clinic_name(clinic_filter)
+    if not key:
+        return qs
+    visit_ids = [
+        row["id"]
+        for row in qs.values("id", "clinic", "clinics", "completed_clinics").iterator(
+            chunk_size=500
+        )
+        if key in visit_clinic_keys(row)
+    ]
+    return qs.filter(id__in=visit_ids)
 
 
 def _clinics_from_values(
@@ -343,6 +346,10 @@ def build_attendance_statistics(
             }
         )
 
+    # Weekend visits are a slice of the clinic rows above, not an extra bucket:
+    # the same visit already contributes to its OPD clinic row. Keep the block
+    # for visibility but never add it to the footer totals.
+    weekend_summary = {"total": 0, "male": 0, "female": 0, "duplicate_slice": False}
     if not clinic_filter:
         weekend_counts = _store_to_counts(weekend_store, metric)
         weekend_rows = [
@@ -350,15 +357,25 @@ def build_attendance_statistics(
             _build_gender_row("Female", weekend_counts, "female"),
             _build_gender_row("Total", weekend_counts, None),
         ]
-        for cat in CATEGORY_KEYS:
-            footer_male[cat] += weekend_counts[cat]["male"]
-            footer_female[cat] += weekend_counts[cat]["female"]
+        weekend_male = sum(weekend_counts[cat]["male"] for cat in CATEGORY_KEYS)
+        weekend_female = sum(weekend_counts[cat]["female"] for cat in CATEGORY_KEYS)
+        weekend_summary = {
+            "total": weekend_male + weekend_female,
+            "male": weekend_male,
+            "female": weekend_female,
+            "duplicate_slice": True,
+            "note": (
+                "Weekend visits already appear in the clinic rows above; this block is "
+                "a duplicate slice excluded from the footer totals."
+            ),
+        }
         clinic_blocks.append(
             {
                 "key": WEEKEND_ROW_KEY,
                 "label": WEEKEND_ROW_LABEL,
                 "pdf_label": PDF_CLINIC_LABELS.get(WEEKEND_ROW_KEY, WEEKEND_ROW_LABEL),
                 "rows": weekend_rows,
+                "duplicate_slice": True,
             }
         )
 
@@ -392,6 +409,7 @@ def build_attendance_statistics(
         "grand_total_male": grand_male,
         "grand_total_female": grand_female,
         "grand_total_all": grand_male + grand_female,
+        "weekend_summary": weekend_summary,
     }
 
 
