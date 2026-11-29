@@ -15,12 +15,22 @@ class ReportPeriod:
     end: date | None
 
 
+def _parse_query_date(*values: str | None) -> date | None:
+    """Parse the first non-blank ISO date value; blank means open-ended.
+
+    ``parse_date`` must not receive ``None``: Django 4.2's implementation calls
+    ``date.fromisoformat`` directly and raises ``TypeError``.
+    """
+    raw = next((value for value in values if value and value.strip()), None)
+    return parse_date(raw.strip()) if raw is not None else None
+
+
 def parse_report_period(request) -> ReportPeriod:
     qp = getattr(request, "query_params", None) or request.GET
     if (qp.get("period") or "").strip().lower() == "all":
         return ReportPeriod(all_time=True, start=None, end=None)
-    start = parse_date((qp.get("start_date") or qp.get("start") or "").strip() or None)
-    end = parse_date((qp.get("end_date") or qp.get("end") or "").strip() or None)
+    start = _parse_query_date(qp.get("start_date"), qp.get("start"))
+    end = _parse_query_date(qp.get("end_date"), qp.get("end"))
     return ReportPeriod(all_time=False, start=start, end=end)
 
 

@@ -21,8 +21,8 @@ from pharmacy.models import (
 URL = "/api/v1/reports/dispensed-prescriptions/"
 
 
-def _at(day: int) -> datetime:
-    return timezone.make_aware(datetime(2026, 11, day, 10, 0))
+def _at(day: int, year: int = 2026) -> datetime:
+    return timezone.make_aware(datetime(year, 11, day, 10, 0))
 
 
 class DispensedPrescriptionsTotalsTests(APITestCase):
@@ -66,8 +66,8 @@ class DispensedPrescriptionsTotalsTests(APITestCase):
         cls._order(cls.female_patient, 20, [(cls.amoxil, "2")])
 
     @classmethod
-    def _order(cls, patient, day, lines):
-        when = _at(day)
+    def _order(cls, patient, day, lines, *, year: int = 2026):
+        when = _at(day, year)
         prescription = Prescription.objects.create(
             patient=patient,
             status="dispensed",
@@ -100,6 +100,17 @@ class DispensedPrescriptionsTotalsTests(APITestCase):
         response = self.client.get(URL, query)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         return response.data
+
+    def test_year_only_filter_uses_that_calendar_year(self):
+        # A 2025 order must not leak into a year=2026 request, and a year-only
+        # request must not 500 while parsing the absent start/end dates.
+        self._order(self.female_patient, 15, [(self.panadol, "1")], year=2025)
+
+        response = self.client.get(URL, {"year": "2026"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["summary"]["total"], 3)
+        self.assertEqual(response.data["summary"]["total_patients"], 2)
+        self.assertEqual(sum(row["total"] for row in response.data["data"]), 3)
 
     def test_summary_counts_orders_not_patients(self):
         report = self._get()
