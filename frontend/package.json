@@ -10,8 +10,8 @@
     "start": "next start -p 3001",
     "lint": "eslint .",
     "type-check": "tsc --noEmit",
-    "test": "npx vitest run",
-    "test:watch": "npx vitest",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "test:e2e": "npx playwright test",
     "test:e2e:ui": "npx playwright test --ui"
   },
