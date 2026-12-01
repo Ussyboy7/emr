@@ -39,6 +39,16 @@ export type {
   StockIssueLine,
   HodStockIssue,
   PharmacyAnalyticsSummary,
+  PharmacyWaitingTimeMetrics,
+  PharmacyWaitingTimeSummary,
+  PharmacyWaitingTimePeriodRow,
+  PharmacyWaitingTimePharmacistRow,
+  PharmacyWaitingTimeQueueStats,
+  PharmacyWaitingTimeCurrentQueue,
+  PharmacyWaitingTimeBacklog,
+  PharmacyWaitingTime,
+  PharmacyWaitingTimeReport,
+  PharmacyAnalyticsScope,
 } from './pharmacy-service';
 export type {
   RadiologyOrder,

@@ -94,10 +94,12 @@ def build_pharmacy_analytics_pdf(report: dict, *, generated_by: str = "", depart
     dispensing = report.get("dispensing") or {}
     prescribing = report.get("prescribing") or {}
     hod_store = report.get("hod_store") or {}
+    waiting = report.get("waiting_time") or {}
+    waiting_summary = waiting.get("summary") or {}
     summary_pairs = [
         ("Dispense events", dispensing.get("dispense_events", 0)),
         ("Total quantity dispensed", dispensing.get("total_quantity_all_units", 0)),
-        ("Prescriptions with activity", dispensing.get("prescriptions_with_activity", 0)),
+        ("Prescriptions with dispensing activity", dispensing.get("prescriptions_with_activity", 0)),
         ("Unique patients dispensed", dispensing.get("unique_patients", 0)),
         ("New prescriptions written", prescribing.get("new_prescriptions", 0)),
     ]
@@ -105,6 +107,17 @@ def build_pharmacy_analytics_pdf(report: dict, *, generated_by: str = "", depart
         summary_pairs.extend([
             ("HOD issue events", hod_store.get("issue_events", 0)),
             ("HOD total quantity issued", hod_store.get("total_quantity_all_units", 0)),
+        ])
+    if waiting_summary:
+        summary_pairs.extend([
+            ("Completed prescriptions", waiting_summary.get("completed_prescriptions", 0)),
+            ("Average total wait (min)", waiting_summary.get("average_total_minutes", "—")),
+            ("Average queue wait (min)", waiting_summary.get("average_queue_minutes", "—")),
+            ("Average dispensing (min)", waiting_summary.get("average_dispensing_minutes", "—")),
+            (
+                f"Within {waiting.get('target_minutes', 30)} min (%)",
+                waiting_summary.get("within_target_percentage", "—"),
+            ),
         ])
     top_qty = [
         [r.get("name", ""), r.get("total_quantity", 0), r.get("dispense_events", 0)]
@@ -131,6 +144,50 @@ def build_pharmacy_analytics_pdf(report: dict, *, generated_by: str = "", depart
             ("HOD store — top medications", ["Medication", "Quantity", "Events"], hod_top),
             ("HOD store — daily issues", ["Date", "Events", "Quantity"], hod_by_day),
         ])
+    waiting_pharmacists = [
+        [
+            r.get("pharmacist", ""),
+            r.get("completed", 0),
+            r.get("average_total_minutes", "—"),
+            r.get("average_queue_minutes", "—"),
+            r.get("average_dispensing_minutes", "—"),
+            r.get("within_target_percentage", "—"),
+        ]
+        for r in waiting.get("by_pharmacist") or []
+    ]
+    waiting_periods = [
+        [
+            r.get("period_label", ""),
+            r.get("completed", 0),
+            r.get("average_total_minutes", "—"),
+            r.get("p90_total_minutes", "—"),
+            r.get("within_target_percentage", "—"),
+        ]
+        for r in waiting.get("data") or []
+    ]
+    if waiting_periods:
+        sections.append(
+            (
+                "Waiting time by period",
+                ["Period", "Completed", "Avg total (min)", "90th (min)", "On time (%)"],
+                waiting_periods,
+            )
+        )
+    if waiting_pharmacists:
+        sections.append(
+            (
+                "Waiting time by pharmacist",
+                [
+                    "Pharmacist",
+                    "Completed",
+                    "Avg total (min)",
+                    "Avg queue (min)",
+                    "Avg dispensing (min)",
+                    "On time (%)",
+                ],
+                waiting_pharmacists,
+            )
+        )
     return _module_pdf(
         report,
         title="Pharmacy Analytics",

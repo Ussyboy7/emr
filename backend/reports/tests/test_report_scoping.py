@@ -44,6 +44,10 @@ class ReportManifestTest(APITestCase):
             "kind": "FACILITY",
             "reason": None,
         },
+        "/api/v1/reports/pharmacy-waiting-time/": {
+            "kind": "FACILITY",
+            "reason": None,
+        },
         "/api/v1/reports/attendance-summary/": {
             "kind": "FACILITY",
             "reason": None,
@@ -97,6 +101,22 @@ class ReportManifestTest(APITestCase):
             "reason": None,
         },
         "/api/v1/reports/eye-clinical-diagnosis/": {
+            "kind": "FACILITY",
+            "reason": None,
+        },
+        "/api/v1/reports/eye-diagnosis-source-audit/": {
+            "kind": "FACILITY",
+            "reason": None,
+        },
+        "/api/v1/reports/physio-diagnosis-source-audit/": {
+            "kind": "FACILITY",
+            "reason": None,
+        },
+        "/api/v1/reports/eye-clinic-coded-diagnosis/": {
+            "kind": "FACILITY",
+            "reason": None,
+        },
+        "/api/v1/reports/physio-clinic-coded-diagnosis/": {
             "kind": "FACILITY",
             "reason": None,
         },

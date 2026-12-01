@@ -125,6 +125,58 @@ class PhysioOrderApiTests(APITestCase):
         order.refresh_from_db()
         self.assertEqual(order.status, "in_progress")
 
+    def test_session_completion_requires_clinic_diagnosis(self):
+        order = PhysioOrder.objects.create(
+            patient=self.patient,
+            visit=self.visit,
+            ordered_by=self.doctor,
+            diagnosis="Lumbar strain",
+            status="in_progress",
+        )
+        session = PhysioSession.objects.create(
+            order=order,
+            physiotherapist=self.doctor,
+            status="in_progress",
+        )
+
+        blocked = self.client.post(f"/api/v1/sessions/{session.pk}/complete_session/")
+        self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(blocked.data["code"], "clinic_diagnosis_required")
+        session.refresh_from_db()
+        self.assertEqual(session.status, "in_progress")
+
+        order.clinic_diagnoses = [
+            {"code": "M54.5", "name": "Low back pain", "type": "Primary"}
+        ]
+        order.save(update_fields=["clinic_diagnoses"])
+        completed = self.client.post(f"/api/v1/sessions/{session.pk}/complete_session/")
+        self.assertEqual(completed.status_code, status.HTTP_200_OK, completed.data)
+        session.refresh_from_db()
+        self.assertEqual(session.status, "completed")
+
+    def test_session_completion_accepts_recorded_clinic_diagnosis(self):
+        order = PhysioOrder.objects.create(
+            patient=self.patient,
+            visit=self.visit,
+            ordered_by=self.doctor,
+            diagnosis="Lumbar strain",
+            clinic_diagnoses=[
+                {"code": "M54.5", "name": "Low back pain", "type": "Primary"}
+            ],
+            status="in_progress",
+        )
+        session = PhysioSession.objects.create(
+            order=order,
+            physiotherapist=self.doctor,
+            status="in_progress",
+        )
+
+        response = self.client.post(f"/api/v1/sessions/{session.pk}/complete_session/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        session.refresh_from_db()
+        self.assertEqual(session.status, "completed")
+
     def test_generic_session_patch_cannot_bypass_completion_synchronization(self):
         order = PhysioOrder.objects.create(
             patient=self.patient,

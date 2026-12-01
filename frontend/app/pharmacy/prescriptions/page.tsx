@@ -19,7 +19,26 @@ import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import { formatDisplayDate, formatDisplayDateMedium, formatDisplayDateTime, formatDisplayTime, toApiDateFromInstant } from '@/lib/dates';
 import { pharmacyService, type Prescription as ApiPrescription, type PrescriptionItem } from '@/lib/services';
+import {
+  getPrescriptionQueuePartialActionLabel,
+  hasRemainingPrescriptionMedication,
+} from '@/lib/pharmacy/prescription-queue-action';
 import { PHARMACY_LOCATIONS } from '@/lib/constants/pharmacy-locations';
+import {
+  executeDispenseRequests,
+  findCoveringBatch,
+  resolveDispenseLines,
+  toBatchCandidates,
+  type DispenseLineRequest,
+} from '@/lib/pharmacy/dispense-flow';
+import { mergeBrandOptions } from '@/lib/pharmacy/brand-options';
+import {
+  dedupeGenerics,
+  getSubstitutionFormConflict,
+  hasDispensableStock,
+  isSameTherapeuticClass,
+  normalizeLabel,
+} from '@/lib/pharmacy/substitute-options';
 import { PatientAvatar } from "@/components/shared/PatientAvatar";
 import { resolvePatientPhoto } from "@/lib/patient-photo";
 import { DispenseMedicationLineCard, DispenseMedicationListHeader } from "@/components/pharmacy/DispenseMedicationLineCard";
@@ -392,6 +411,7 @@ export default function PrescriptionsPage() {
   const [substitutionMed, setSubstitutionMed] = useState<MedicationItem | null>(null);
   const [detectedInteractions, setDetectedInteractions] = useState<DrugInteraction[]>([]);
   const [interactionAcknowledged, setInteractionAcknowledged] = useState(false);
+  const [dispenseSubmitting, setDispenseSubmitting] = useState(false);
 
   // Substitution form state
   const [substitutionForm, setSubstitutionForm] = useState({
@@ -405,6 +425,21 @@ export default function PrescriptionsPage() {
   const [substituteSearchQuery, setSubstituteSearchQuery] = useState('');
   const [substituteSearchResults, setSubstituteSearchResults] = useState<SubstituteOption[]>([]);
   const [substituteBrandOptions, setSubstituteBrandOptions] = useState<SubstituteOption[]>([]);
+  const [substituteSearchTotal, setSubstituteSearchTotal] = useState(0);
+  const [substituteSearchPage, setSubstituteSearchPage] = useState(1);
+  const [isLoadingMoreSubstitutes, setIsLoadingMoreSubstitutes] = useState(false);
+  const [substituteOrigin, setSubstituteOrigin] = useState<{
+    genericId: number | string | null;
+    name: string;
+    activeIngredient: string;
+    category: string;
+    unit: string;
+    dosageForm: string;
+    comboComponents: string[];
+  } | null>(null);
+  const substituteSearchSeqRef = useRef(0);
+  const substituteSearchResultsRef = useRef<SubstituteOption[]>([]);
+  substituteSearchResultsRef.current = substituteSearchResults;
   const [isSearchingSubstitutes, setIsSearchingSubstitutes] = useState(false);
   const [isLoadingSubstituteBrands, setIsLoadingSubstituteBrands] = useState(false);
   const [brandSelectionTargetName, setBrandSelectionTargetName] = useState('');
@@ -426,6 +461,11 @@ export default function PrescriptionsPage() {
   const [splittingComboItemId, setSplittingComboItemId] = useState<string | null>(null);
   const [splitComboAlertOpen, setSplitComboAlertOpen] = useState(false);
   const [medToSplit, setMedToSplit] = useState<any>(null);
+
+  const formatSubstitutionReason = (value?: string | null) => {
+    if (!value) return '';
+    return substitutionReasons.find((reason) => reason.value === value)?.label || value;
+  };
 
   // Transform medication data with status determination
   const transformMedications = (medications: any[], prescriptionStatus: string) => {
@@ -454,8 +494,11 @@ export default function PrescriptionsPage() {
           type: med.medication_details?.type || 'generic',
           generic: med.generic || med.medication_details?.generic_id || null,
           medication: med.medication || med.medication_details?.medication_id || null,
-          substitution: med.substitution,
-          originalMedication: med.originalMedication,
+          substitution: Boolean(med.substituted_from_name) || Boolean(med.substitution),
+          originalMedication: med.substituted_from_name || med.originalMedication,
+          substitution_reason: formatSubstitutionReason(med.substitution_reason),
+          substitution_notes: med.substitution_notes || '',
+          substituted_at: med.substituted_at || undefined,
           can_split_combo: false,
           combo_components: Array.isArray((med as any).combo_components) ? (med as any).combo_components : [],
           prescribing_record_only: true,
@@ -527,8 +570,11 @@ export default function PrescriptionsPage() {
         type: med.medication_details?.type || 'brand',
         generic: med.generic || med.medication_details?.generic_id || null, // Add generic field for brand selection logic
         medication: med.medication || med.medication_details?.medication_id || null, // Add medication field
-        substitution: med.substitution,
-        originalMedication: med.originalMedication,
+        substitution: Boolean(med.substituted_from_name) || Boolean(med.substitution),
+        originalMedication: med.substituted_from_name || med.originalMedication,
+        substitution_reason: formatSubstitutionReason(med.substitution_reason),
+        substitution_notes: med.substitution_notes || '',
+        substituted_at: med.substituted_at || undefined,
         can_split_combo: Boolean((med as any).can_split_combo),
         combo_components: Array.isArray((med as any).combo_components) ? (med as any).combo_components : [],
         prescribing_record_only: false,
@@ -860,18 +906,30 @@ export default function PrescriptionsPage() {
     return toInventoryUnits(displayQty, med.medication_details, entryMode, { prescribedUnit: med?.unit });
   };
 
-  const getInventoryQuantityForDispense = (med: any, medId: string): number => {
-    const displayQty = dispenseQuantities[medId] ?? getDefaultDispenseQuantity(med);
+  const getInventoryQuantityForDispense = (
+    med: any,
+    medId: string,
+    entryMode = getDispenseEntryMode(med, medId),
+    displayQty = dispenseQuantities[medId] ?? getDefaultDispenseQuantity(med),
+  ): number => {
     if (!usesTabletPackEntry(med)) return displayQty;
-    return getPrescriptionInventoryUnits(displayQty, med, getDispenseEntryMode(med, medId));
+    return getPrescriptionInventoryUnits(displayQty, med, entryMode);
   };
 
   /**
    * Substitute: server-side generic search.
-   * Select Brand: dispensary inventory only; optional server `search`, then aggregate receipt lines by brand.
+   * Select Brand: merge the generic's brand catalogue with dispensary stock so
+   * out-of-stock brands stay visible; text filtering happens client-side.
    */
-  const performSubstituteSearch = async (query: string, reason?: string) => {
-    setIsSearchingSubstitutes(true);
+  const performSubstituteSearch = async (
+    query: string,
+    reason?: string,
+    page = 1,
+    append = false
+  ) => {
+    const isAppending = append && page > 1;
+    if (isAppending) setIsLoadingMoreSubstitutes(true);
+    else setIsSearchingSubstitutes(true);
     try {
       const searchReason = reason || substitutionForm.reason;
       if (searchReason === 'brand_selection') {
@@ -880,7 +938,6 @@ export default function PrescriptionsPage() {
           setSubstituteSearchResults([]);
           return;
         }
-        const search = query.trim().length >= 2 ? query.trim() : undefined;
         const seq = ++dispensaryBrandSearchSeqRef.current;
 
         const aggregateRows = (items: any[]): SubstituteOption[] => {
@@ -952,46 +1009,67 @@ export default function PrescriptionsPage() {
           page_size: MAX_LIST_PAGE_SIZE,
         } as const;
 
-        let res = await pharmacyService.getInventory({ ...baseParams, search });
-        let options = aggregateRows(rowsFromInventoryPayload(res));
-        if (options.length === 0 && search) {
-          res = await pharmacyService.getInventory({ ...baseParams });
-          options = aggregateRows(rowsFromInventoryPayload(res));
-        }
+        // The catalogue says which brands exist; dispensary stock says which can
+        // be dispensed now. Merge both so an out-of-stock brand is visible rather
+        // than indistinguishable from a brand that does not exist.
+        const [inventoryRes, catalogueRes] = await Promise.all([
+          pharmacyService.getInventory({ ...baseParams }),
+          pharmacyService.getMedications({ generic: genericId, page_size: MAX_LIST_PAGE_SIZE }),
+        ]);
+        const options = mergeBrandOptions(
+          aggregateRows(rowsFromInventoryPayload(inventoryRes)),
+          catalogueRes.results || [],
+        );
         if (seq !== dispensaryBrandSearchSeqRef.current) return;
         setSubstituteSearchResults(options);
       } else {
-        // Substitute: server-side search for generic drug names (like brand selection)
+        // Substitute: related generics by default; a 2+ character query opens
+        // the full catalogue (related rows still rank first server-side).
+        const seq = ++substituteSearchSeqRef.current;
         const search = query.trim().length >= 2 ? query.trim() : undefined;
+        const relatedId = substituteExcludeGenericIdRef.current;
         const results = await pharmacyService.getGenerics({
           ...(search && { search }),
-          page: 1,
-          page_size: search ? 50 : 30,
+          ...(relatedId && { related_to_generic: relatedId }),
+          page,
+          page_size: 50,
         });
-        const excludeId = substituteExcludeGenericIdRef.current;
-        const options: SubstituteOption[] = results.results
-          .filter((g) => !excludeId || g.id !== excludeId)
-          .map((g) => ({
-          id: g.id.toString(),
-          name: g.name,
-          strength: g.strength || '',
-          dosageForm: g.dosage_form || '',
-          unit: g.unit || '',
-          route: g.route || '',
-          type: 'generic' as const,
-          stock: 0,
-          expiryDate: '',
-          daysToExpiry: 0,
-          unitPrice: 0,
-          isNearExpiry: false,
-        }));
-        setSubstituteSearchResults(options);
+        if (seq !== substituteSearchSeqRef.current) return;
+
+        const options: SubstituteOption[] = dedupeGenerics(
+          results.results
+            .filter((g) => !relatedId || g.id !== relatedId)
+            .map((g: any) => ({
+              id: g.id.toString(),
+              name: g.name,
+              strength: g.strength || '',
+              dosageForm: g.dosage_form || '',
+              unit: g.unit || '',
+              route: g.route || '',
+              active_ingredient: g.active_ingredient || '',
+              category: g.category || '',
+              available_stock: Number(g.available_stock || 0),
+              brand_count: Number(g.brand_count || 0),
+              type: 'generic' as const,
+              stock: Number(g.available_stock || 0),
+              expiryDate: '',
+              daysToExpiry: 0,
+              unitPrice: 0,
+              isNearExpiry: false,
+            }))
+        );
+        setSubstituteSearchResults((previous) =>
+          isAppending ? dedupeGenerics([...previous, ...options]) : options
+        );
+        setSubstituteSearchTotal(Number(results.count || 0));
+        setSubstituteSearchPage(page);
       }
     } catch (error) {
       console.error('Search failed:', error);
-      setSubstituteSearchResults([]);
+      if (!isAppending) setSubstituteSearchResults([]);
     } finally {
-      setIsSearchingSubstitutes(false);
+      if (isAppending) setIsLoadingMoreSubstitutes(false);
+      else setIsSearchingSubstitutes(false);
     }
   };
 
@@ -1045,6 +1123,9 @@ export default function PrescriptionsPage() {
     setSubstitutionMed(med);
     setSubstituteSearchResults([]);
     setSubstituteBrandOptions([]);
+    setSubstituteSearchTotal(0);
+    setSubstituteSearchPage(1);
+    substituteSearchSeqRef.current += 1;
     setSubstitutionForm({
       reason: 'out_of_stock',
       selectedSubstitute: '',
@@ -1053,6 +1134,18 @@ export default function PrescriptionsPage() {
     });
     setSubstituteSearchQuery('');
     brandSelectionGenericIdRef.current = null;
+    const details = med?.medication_details || {};
+    const detailsGeneric = details?.generic || {};
+    setSubstituteOrigin({
+      genericId: null,
+      name: med?.generic_name || med?.name || details?.name || '',
+      activeIngredient:
+        detailsGeneric?.active_ingredient || details?.active_ingredient || '',
+      category: detailsGeneric?.category || details?.category || '',
+      unit: med?.unit || details?.unit || '',
+      dosageForm: med?.dosage_form || details?.dosage_form || details?.form || '',
+      comboComponents: Array.isArray(med?.combo_components) ? med.combo_components : [],
+    });
     setShowSubstitutionModal(true);
     setIsLoadingSubstitutes(true);
     try {
@@ -1065,6 +1158,9 @@ export default function PrescriptionsPage() {
           null;
       }
       substituteExcludeGenericIdRef.current = genericId;
+      setSubstituteOrigin((origin) =>
+        origin ? { ...origin, genericId } : origin
+      );
       await performSubstituteSearchRef.current('', 'substitute');
     } catch (err) {
       console.error('Failed to load substitute options:', err);
@@ -1078,7 +1174,9 @@ export default function PrescriptionsPage() {
   // Load brands when pharmacist selects a generic in Substitute modal
   useEffect(() => {
     if (substitutionForm.reason === 'brand_selection' || !substitutionForm.selectedSubstitute || !substitutionMed) return;
-    const selected = substituteSearchResults.find((s) => s.id === substitutionForm.selectedSubstitute);
+    const selected = substituteSearchResultsRef.current.find(
+      (s) => s.id === substitutionForm.selectedSubstitute,
+    );
     if (!selected || selected.type !== 'generic') {
       setSubstituteBrandOptions([]);
       setSubstitutionForm((f) => ({ ...f, selectedSubstituteBrand: '' }));
@@ -1107,10 +1205,8 @@ export default function PrescriptionsPage() {
           isNearExpiry: false,
         }));
         setSubstituteBrandOptions(options);
-        const bestBrand = [...options].sort((a, b) => (b.stock || 0) - (a.stock || 0))[0];
-        if (bestBrand) {
-          setSubstitutionForm((f) => ({ ...f, selectedSubstituteBrand: bestBrand.id }));
-        }
+        // Deliberately no auto-select: the pharmacist must see which brand the
+        // line will be dispensed as, exactly like the Select Brand flow.
       } catch (err) {
         if (!cancelled) setSubstituteBrandOptions([]);
       } finally {
@@ -1119,7 +1215,7 @@ export default function PrescriptionsPage() {
     };
     loadBrands();
     return () => { cancelled = true; };
-  }, [substitutionForm.reason, substitutionForm.selectedSubstitute, substituteSearchResults, substitutionMed]);
+  }, [substitutionForm.reason, substitutionForm.selectedSubstitute, substitutionMed]);
 
   // Reset to page 1 when filters change
   useEffect(() => {
@@ -1294,6 +1390,24 @@ export default function PrescriptionsPage() {
     setDispenseNotes('');
     setShowDispenseModal(true);
 
+    const pickInitialBatchId = (
+      med: any,
+      batches: Parameters<typeof toBatchCandidates>[0],
+      preferredBatchId?: string | null,
+    ): string | undefined => {
+      const requestedStockQuantity = getInventoryQuantityForDispense(
+        med,
+        String(med.id),
+        initialEntryModes[med.id],
+        getDefaultDispenseQuantity(med),
+      );
+      return findCoveringBatch(
+        toBatchCandidates(batches),
+        requestedStockQuantity,
+        preferredBatchId ?? undefined,
+      );
+    };
+
     // Load batches for each medication
     const batchPromises = transformedMedications.filter((m: any) => isActiveDispenseLine(m)).map(async (med) => {
       // Include Pending items (Generics) so they appear in the list, but don't try to load batches for them yet
@@ -1303,11 +1417,8 @@ export default function PrescriptionsPage() {
           const ctx = lineContextByItemId.get(String(med.id));
           if (ctx && Array.isArray(ctx.batches)) {
             loadedBatches[med.id] = ctx.batches;
-            if (ctx.default_batch_id) {
-              initialBatches[med.id] = ctx.default_batch_id;
-            } else if (ctx.batches.length > 0) {
-              initialBatches[med.id] = ctx.batches[0].id;
-            }
+            const batchId = pickInitialBatchId(med, ctx.batches, ctx.default_batch_id);
+            if (batchId) initialBatches[med.id] = batchId;
             return;
           }
 
@@ -1315,9 +1426,8 @@ export default function PrescriptionsPage() {
           if (rxMed && rxMed.medication) {
             const batches = await pharmacyService.getMedicationBatches(Number(rxMed.medication));
             loadedBatches[med.id] = batches;
-            if (batches.length > 0) {
-              initialBatches[med.id] = batches[0].id;
-            }
+            const batchId = pickInitialBatchId(med, batches);
+            if (batchId) initialBatches[med.id] = batchId;
           }
         } catch (err) {
           console.error(`Error loading batches for ${med.name}:`, err);
@@ -1327,6 +1437,7 @@ export default function PrescriptionsPage() {
     
     await Promise.all(batchPromises);
     setMedicationBatches(loadedBatches);
+    setSelectedBatches(initialBatches);
 
     const medsWithDispensaryStock = transformedMedications.map((m: any) => {
       if (m.prescribing_record_only) return m;
@@ -1358,8 +1469,6 @@ export default function PrescriptionsPage() {
     const interactions = await checkInteractions(medNames);
     setDetectedInteractions(interactions);
     setInteractionAcknowledged(interactions.length === 0);
-    
-    setSelectedBatches(initialBatches);
   };
 
   const handleMedicationSelection = async (medId: string, checked: boolean, quantity: number) => {
@@ -1432,62 +1541,61 @@ export default function PrescriptionsPage() {
       return;
     }
 
-    // Validate batch selection for selected medications (PARALLEL)
-    const validationResults = await Promise.all(selectedMedications.map(async (medId) => {
-      const med = selectedPrescriptionMedications.find(m => m.id === medId);
-      // If manually selected batch exists, it's valid
-      if (selectedBatches[medId]) return { medId, hasBatch: true };
-
-      // If not manually selected, check if we can auto-select one (FEFO)
-      if (med && med.status !== 'Out of Stock' && med.medication) {
+    const linesToValidate: DispenseLineRequest[] = [];
+    for (const medId of selectedMedications) {
+      const med = selectedPrescriptionMedications.find((candidate) => candidate.id === medId);
+      if (!med) {
+        toast.error(`Medication line ${medId} is no longer available.`);
+        return;
+      }
+      const displayQty = dispenseQuantities[medId] ?? getDefaultDispenseQuantity(med);
+      const entryMode = getDispenseEntryMode(med, medId);
+      const requestedStockQuantity = getInventoryQuantityForDispense(med, medId, entryMode, displayQty);
+      const coverageQuantity = usesTabletPackEntry(med)
+        ? getPrescriptionInventoryUnits(displayQty, med, entryMode)
+        : (dispenseCoverageQuantities[medId] ?? getDefaultCoverageQuantity(med));
+      let rawBatches: Array<MedicationBatch & { id?: string | number; receivedDate?: string }> =
+        medicationBatches[medId] || [];
+      if (!rawBatches.length && med.medication) {
         try {
-          const batches = await getCachedBatches(med.medication as number);
-          // If we have batches, we can auto-select, so it's not missing
-          return { medId, hasBatch: batches.length > 0 };
-        } catch (err) {
-          console.error('Error checking batches for validation:', err);
-          return { medId, hasBatch: false };
+          rawBatches = await getCachedBatches(med.medication as number);
+        } catch (error) {
+          console.error(`Failed to refresh batches for ${med.name}:`, error);
         }
       }
+      const batches = toBatchCandidates(rawBatches);
+      linesToValidate.push({
+        id: medId,
+        name: med.name,
+        requestedStockQuantity,
+        coverageQuantity,
+        remainingQuantity: Math.max(0, Number(med.quantity || 0) - Number(med.dispensed_quantity || 0)),
+        unit: med.unit || 'units',
+        selectedBatchId: selectedBatches[medId],
+        batches,
+      });
+    }
 
-      // If we reach here, no batch is selected and none can be auto-selected
-      return { medId, hasBatch: false };
+    const validation = resolveDispenseLines(linesToValidate);
+    if (validation.errors.length > 0) {
+      const messages = validation.errors.map((failure) => `${failure.name}: ${failure.message}`);
+      toast.error(`Cannot dispense yet:\n${messages.join('\n')}`);
+      return;
+    }
+    setSelectedBatches((current) => ({
+      ...current,
+      ...Object.fromEntries(validation.lines.map((line) => [line.id, line.batchId])),
     }));
 
-    const missingBatches = validationResults.filter(result => !result.hasBatch);
-    if (missingBatches.length > 0) {
-      toast.error('No stock batches available for one or more selected medications');
-      return;
+    setDispenseSubmitting(true);
+    try {
+      await proceedWithDispense(validation.lines);
+    } catch (error) {
+      console.error('Unexpected dispense flow error:', error);
+      toast.error(error instanceof Error ? error.message : 'Dispense processing stopped unexpectedly. Please review the selected lines and retry.');
+    } finally {
+      setDispenseSubmitting(false);
     }
-
-    // Check if quantities are valid
-    const invalidQuantities = selectedMedications.filter(medId => {
-      const med = selectedPrescriptionMedications.find(m => m.id === medId);
-      const quantity = med ? getInventoryQuantityForDispense(med, medId) : 0;
-      const displayQty = med ? (dispenseQuantities[medId] ?? getDefaultDispenseQuantity(med)) : 0;
-      const coverageQty = usesTabletPackEntry(med)
-        ? getPrescriptionInventoryUnits(displayQty, med, getDispenseEntryMode(med, medId))
-        : (dispenseCoverageQuantities[medId] ?? (med ? getDefaultCoverageQuantity(med) : 0));
-      return !med || quantity <= 0 || coverageQty <= 0;
-    });
-
-    if (invalidQuantities.length > 0) {
-      toast.error('Please enter valid dispense and coverage quantities');
-      return;
-    }
-
-    // Optimistic UI update - show immediate feedback
-    setShowDispenseModal(false);
-    toast.success(`Dispensing ${selectedMedications.length} medication(s)...`, {
-      description: 'Please wait while we process your request'
-    });
-
-    // Proceed with dispensing in background
-    proceedWithDispense().catch((error) => {
-      console.error('Dispense failed:', error);
-      toast.error('Dispensing failed - please try again');
-      // Could add retry logic here
-    });
   };
 
   const handleSplitComboMedication = async (med: any) => {
@@ -1577,109 +1685,78 @@ export default function PrescriptionsPage() {
     }
   };
 
-  const proceedWithDispense = async () => {
-    try {
-        const prescriptionId = parseInt(selectedPrescription!.id) || selectedPrescription!.id;
-        const numericPrescriptionId = typeof prescriptionId === 'number' ? prescriptionId : parseInt(prescriptionId);
+  const proceedWithDispense = async (validatedLines: Array<DispenseLineRequest & { batchId: string }>) => {
+    const prescriptionId = parseInt(selectedPrescription!.id) || selectedPrescription!.id;
+    const numericPrescriptionId = typeof prescriptionId === 'number' ? prescriptionId : parseInt(prescriptionId);
+    const { successes, failures } = await executeDispenseRequests(validatedLines, async (line) => {
+      const med = selectedPrescriptionMedications.find((candidate) => candidate.id === line.id);
+      if (!med) throw new Error('Medication line is no longer available.');
+      const entryMode = getDispenseEntryMode(med, line.id);
+      return pharmacyService.dispense(
+        numericPrescriptionId,
+        parseInt(line.id),
+        line.requestedStockQuantity,
+        parseInt(line.batchId),
+        dispenseNotes,
+        line.coverageQuantity,
+        usesTabletPackEntry(med) ? { quantityEntryMode: entryMode } : undefined,
+      );
+    });
 
-        // Dispense each selected medication
-        const dispensePromises = selectedMedications.map(async (medId) => {
-        const med = selectedPrescriptionMedications.find(m => m.id === medId);
-        if (!med) {
-          throw new Error(`Medication ${medId} not found in prescription`);
-        }
+    const failedIds = failures.map((failure) => failure.id);
+    const remainingSelected = validatedLines.filter((line) => failedIds.includes(line.id)).map((line) => line.id);
+    setSelectedMedications(remainingSelected);
+    setSelectedBatches((current) => Object.fromEntries(
+      Object.entries(current).filter(([id]) => remainingSelected.includes(id)),
+    ));
 
-        const displayQty = dispenseQuantities[medId] ?? getDefaultDispenseQuantity(med);
-        const entryMode = getDispenseEntryMode(med, medId);
-        const quantity = getInventoryQuantityForDispense(med, medId);
-        const coverageQuantity = usesTabletPackEntry(med)
-          ? getPrescriptionInventoryUnits(displayQty, med, entryMode)
-          : (dispenseCoverageQuantities[medId] ?? getDefaultCoverageQuantity(med));
-
-        // Use manually selected batch OR fetch auto-selected batch (FEFO) from cache
-        let inventoryId = selectedBatches[medId] ? parseInt(selectedBatches[medId]) : undefined;
-
-        if (!inventoryId && med.medication) {
-          try {
-            const batches = await getCachedBatches(med.medication);
-            if (batches.length > 0) {
-              inventoryId = parseInt(batches[0].id); // First one is oldest due to FEFO sort
-            }
-          } catch (err) {
-            console.error('Failed to auto-select batch:', err);
-          }
-        }
-
-        try {
-          await pharmacyService.dispense(
-            numericPrescriptionId,
-            parseInt(medId),
-            quantity,
-            inventoryId,
-            dispenseNotes,
-            coverageQuantity,
-            usesTabletPackEntry(med) ? { quantityEntryMode: entryMode } : undefined
-          );
-        } catch (err: any) {
-          console.error(`Error dispensing ${med.name}:`, err);
-          // Provide more specific error messages
-          if (err.message?.includes('stock')) {
-            throw new Error(`Insufficient stock for ${med.name}`);
-          } else if (err.message?.includes('batch')) {
-            throw new Error(`Invalid batch selected for ${med.name}`);
-          } else {
-            throw new Error(`Failed to dispense ${med.name}: ${err.message || 'Unknown error'}`);
-          }
-        }
+    if (successes.length > 0) {
+      successes.forEach((success) => {
+        const med = selectedPrescriptionMedications.find((candidate) => candidate.id === success.id);
+        if (med?.medication) batchCache.delete(med.medication as number);
       });
-
-      await Promise.all(dispensePromises);
-
-      toast.success(`${selectedMedications.length} medication(s) dispensed successfully for ${selectedPrescription?.patient?.name || 'patient'}`);
-
-      // Clean up state after successful dispense
-      const rxId = selectedPrescription?.id;
-      setShowDispenseModal(false);
-      setSelectedPrescription(null);
-      setSelectedMedications([]);
-      setDispenseQuantities({});
-      setDispenseCoverageQuantities({});
-      setDispenseEntryModes({});
-      setDispenseNotes('');
-      setSelectedBatches({});
-      if (rxId) {
-        try {
-          await pharmacyService.releaseDispense(Number(rxId));
-        } catch {
-          /* status already advanced by dispense */
-        }
-      }
-
-      // Clear batch cache for affected medications to ensure fresh data
-      selectedMedications.forEach(medId => {
-        const med = selectedPrescriptionMedications.find(m => m.id === medId);
-        if (med?.medication) {
-          batchCache.delete(med.medication as number);
-        }
+      await pharmacyService.recalculatePrescriptionStatus(numericPrescriptionId).catch((error) => {
+        console.warn('Could not recalculate prescription status after dispensing:', error);
       });
-
-      // Force a status recalculation on the backend first
-      try {
-        if (selectedPrescription?.id) {
-          await pharmacyService.recalculatePrescriptionStatus(selectedPrescription.id);
-        }
-      } catch (recalcError) {
-        console.warn('⚠️ Status recalculation failed:', recalcError);
-        // Continue anyway
-      }
-
-      // Single reload after both dispensing and recalculation
-      await loadPrescriptions();
-    } catch (err: any) {
-      const errorMessage = err.message || 'Failed to dispense medications';
-      toast.error(errorMessage);
-      console.error('Error dispensing medications:', err);
     }
+
+    if (successes.length > 0) {
+      toast.success(`Succeeded: ${successes.map((line) => line.name).join(', ')}`);
+    }
+    if (failures.length > 0) {
+      toast.error(`Failed: ${failures.map((line) => `${line.name} — ${line.message}`).join('; ')}`);
+      const freshFailedBatches: Record<string, MedicationBatch[]> = {};
+      await Promise.all(failures.map(async (failure) => {
+        const med = selectedPrescriptionMedications.find((candidate) => candidate.id === failure.id);
+        if (!med?.medication) return;
+        const batches = await pharmacyService.getMedicationBatches(med.medication).catch(() => []);
+        freshFailedBatches[failure.id] = batches;
+        batchCache.delete(med.medication as number);
+      }));
+      setMedicationBatches((current) => ({ ...current, ...freshFailedBatches }));
+      await loadPrescriptions({ silent: true }).catch((error) => {
+        console.warn('Could not refresh the prescription queue after partial success:', error);
+      });
+      return;
+    }
+
+    toast.success(`All ${successes.length} selected medication line(s) dispensed successfully.`);
+    setShowDispenseModal(false);
+    setSelectedPrescription(null);
+    setSelectedMedications([]);
+    setDispenseQuantities({});
+    setDispenseCoverageQuantities({});
+    setDispenseEntryModes({});
+    setDispenseNotes('');
+    setSelectedBatches({});
+    if (selectedPrescription?.id) {
+      await pharmacyService.releaseDispense(Number(selectedPrescription.id)).catch(() => {
+        /* Status has advanced with successful dispensing. */
+      });
+    }
+    await loadPrescriptions({ silent: true }).catch((error) => {
+      console.warn('Could not refresh the prescription queue after dispensing:', error);
+    });
   };
 
   const handleQuickDispense = async (prescription: Prescription) => {
@@ -1934,6 +2011,72 @@ export default function PrescriptionsPage() {
     };
   }, []);
 
+  const brandSelectionQuery = substituteSearchQuery.trim().toLowerCase();
+  const brandSelectionOptions =
+    substitutionForm.reason === 'brand_selection' && brandSelectionQuery
+      ? substituteSearchResults.filter((option) =>
+          String(option.name || '').toLowerCase().includes(brandSelectionQuery),
+        )
+      : substituteSearchResults;
+  const hasAnyBrandOption = substituteSearchResults.length > 0;
+  const hasInStockBrandOption = substituteSearchResults.some(
+    (option) => (Number(option.stock) || 0) > 0,
+  );
+  const selectedBrandOption = substituteSearchResults.find(
+    (option) => option.id === substitutionForm.selectedSubstitute,
+  );
+  const selectedBrandOutOfStock =
+    substitutionForm.reason === 'brand_selection' &&
+    selectedBrandOption !== undefined &&
+    (selectedBrandOption.stock ?? 0) <= 0;
+
+  // Substitute-mode derived state: availability, form safety, class warning.
+  const selectedSubstituteOption = substituteSearchResults.find(
+    (option) => option.id === substitutionForm.selectedSubstitute,
+  );
+  const substituteIsGeneric = selectedSubstituteOption?.type === 'generic';
+  const substituteFormConflict =
+    substituteIsGeneric && substituteOrigin
+      ? getSubstitutionFormConflict(
+          substituteOrigin.unit,
+          substituteOrigin.dosageForm,
+          selectedSubstituteOption?.unit,
+          selectedSubstituteOption?.dosageForm,
+        )
+      : null;
+  const substituteCrossClass =
+    Boolean(substituteIsGeneric && selectedSubstituteOption && substituteOrigin) &&
+    !isSameTherapeuticClass(
+      {
+        name: substituteOrigin?.name,
+        active_ingredient: substituteOrigin?.activeIngredient,
+        category: substituteOrigin?.category,
+      },
+      {
+        name: selectedSubstituteOption?.name,
+        active_ingredient: selectedSubstituteOption?.active_ingredient,
+        category: selectedSubstituteOption?.category,
+      },
+    );
+  const substituteCandidateText = normalizeLabel(
+    `${selectedSubstituteOption?.name || ''} ${selectedSubstituteOption?.active_ingredient || ''}`,
+  );
+  const substituteDropsCombo =
+    (substituteOrigin?.comboComponents.length ?? 0) > 1 &&
+    substituteIsGeneric &&
+    Boolean(selectedSubstituteOption) &&
+    !substituteOrigin!.comboComponents.every((component) =>
+      substituteCandidateText.includes(normalizeLabel(component)),
+    );
+  const selectedGenericOutOfStock =
+    substituteIsGeneric &&
+    selectedSubstituteOption !== undefined &&
+    !hasDispensableStock(selectedSubstituteOption);
+  const canLoadMoreSubstitutes =
+    substitutionForm.reason !== 'brand_selection' &&
+    substituteSearchResults.length < substituteSearchTotal &&
+    substituteSearchPage * 50 < substituteSearchTotal;
+
   return (
     <DashboardLayout>
       <div className="container mx-auto p-4 sm:p-6 space-y-4 sm:space-y-6">
@@ -2131,55 +2274,51 @@ export default function PrescriptionsPage() {
                           )}
 
                           {/* Smart completion for partially dispensed prescriptions */}
-                          {rx.status === 'Partially Dispensed' && (
-                            <Button
-                              size="sm"
-                              className={`h-7 px-2 text-white text-xs ${
-                                rx.medications.every((med: any) => (med.quantity - (med.dispensed_quantity || 0)) <= 0)
-                                  ? 'bg-green-600 hover:bg-green-700'
-                                  : 'bg-blue-600 hover:bg-blue-700'
-                              }`}
-                              disabled={Boolean(
-                                rx.dispense_lock?.locked &&
-                                  !rx.dispense_lock.locked_by_me &&
-                                  !rx.medications.every(
-                                    (med: any) => (med.quantity - (med.dispensed_quantity || 0)) <= 0
-                                  )
-                              )}
-                              onClick={() => {
-                                if (rx.medications.every((med: any) => (med.quantity - (med.dispensed_quantity || 0)) <= 0)) {
-                                  // All items dispensed - mark as completed
-                                  handleMarkAsCompleted(rx);
-                                } else {
-                                  // Some items remaining - resume dispensing
-                                  handleStartDispense(rx);
+                          {rx.status === 'Partially Dispensed' && (() => {
+                            const actionLabel = getPrescriptionQueuePartialActionLabel(rx.medications);
+                            const hasRemaining = hasRemainingPrescriptionMedication(rx.medications);
+                            return (
+                              <Button
+                                size="sm"
+                                className={`h-7 px-2 text-white text-xs ${
+                                  hasRemaining
+                                    ? 'bg-blue-600 hover:bg-blue-700'
+                                    : 'bg-green-600 hover:bg-green-700'
+                                }`}
+                                disabled={Boolean(
+                                  hasRemaining &&
+                                  rx.dispense_lock?.locked &&
+                                  !rx.dispense_lock.locked_by_me
+                                )}
+                                onClick={() => {
+                                  if (hasRemaining) {
+                                    handleStartDispense(rx);
+                                  } else {
+                                    handleMarkAsCompleted(rx);
+                                  }
+                                }}
+                                title={
+                                  hasRemaining && rx.dispense_lock?.locked && !rx.dispense_lock.locked_by_me
+                                    ? `${rx.dispense_lock.locked_by_name || 'Another pharmacist'} is dispensing`
+                                    : hasRemaining
+                                      ? 'Resume dispensing remaining medications'
+                                      : 'Mark prescription as fully completed'
                                 }
-                              }}
-                              title={
-                                rx.dispense_lock?.locked &&
-                                !rx.dispense_lock.locked_by_me &&
-                                !rx.medications.every(
-                                  (med: any) => (med.quantity - (med.dispensed_quantity || 0)) <= 0
-                                )
-                                  ? `${rx.dispense_lock.locked_by_name || 'Another pharmacist'} is dispensing`
-                                  : rx.medications.every(med => (med.quantity - (med.dispensed_quantity || 0)) <= 0)
-                                  ? "Mark prescription as fully completed"
-                                  : "Resume dispensing remaining medications"
-                              }
-                            >
-                              {rx.medications.every(med => (med.quantity - (med.dispensed_quantity || 0)) <= 0) ? (
-                                <>
-                                  <CheckCircle className="h-3 w-3 mr-1" />
-                                  Mark Complete
-                                </>
-                              ) : (
-                                <>
-                                  <Package className="h-3 w-3 mr-1" />
-                                  Complete
-                                </>
-                              )}
-                            </Button>
-                          )}
+                              >
+                                {hasRemaining ? (
+                                  <>
+                                    <Package className="h-3 w-3 mr-1" />
+                                    {actionLabel}
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle className="h-3 w-3 mr-1" />
+                                    {actionLabel}
+                                  </>
+                                )}
+                              </Button>
+                            );
+                          })()}
                         </div>
                       </div>
                       
@@ -2391,6 +2530,7 @@ export default function PrescriptionsPage() {
         <Dialog
           open={showDispenseModal}
           onOpenChange={(open) => {
+            if (dispenseSubmitting) return;
             if (!open) {
               void closeDispenseModal();
             } else {
@@ -2606,6 +2746,7 @@ export default function PrescriptionsPage() {
             <DialogFooter className="flex flex-col sm:flex-row gap-2">
               <Button
                 variant="outline"
+                disabled={dispenseSubmitting}
                 onClick={() => {
                   setSelectedMedications([]);
                   setDispenseQuantities({});
@@ -2621,18 +2762,18 @@ export default function PrescriptionsPage() {
                 variant="outline"
                 className="gap-2"
                 onClick={() => selectedPrescription && handlePrintPrescription(selectedPrescription, 'label')}
-                disabled={printing}
+                disabled={printing || dispenseSubmitting}
               >
                 <Printer className="h-4 w-4" />
                 {printing ? 'Printing...' : 'Print Label'}
               </Button>
               <Button 
                 onClick={handleDispense}
-                disabled={selectedMedications.length === 0 || (detectedInteractions.length > 0 && !interactionAcknowledged)}
+                disabled={dispenseSubmitting || selectedMedications.length === 0 || (detectedInteractions.length > 0 && !interactionAcknowledged)}
                 className="bg-violet-600 hover:bg-violet-700"
               >
                 <Package className="h-4 w-4 mr-2" />
-                Dispense ({selectedMedications.length}) Medication{selectedMedications.length !== 1 ? 's' : ''}
+                {dispenseSubmitting ? 'Dispensing...' : `Dispense (${selectedMedications.length}) Medication${selectedMedications.length !== 1 ? 's' : ''}`}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -2725,10 +2866,40 @@ export default function PrescriptionsPage() {
                   </div>
                 )}
 
+                {/* Combination banner: substituting one generic drops the other components */}
+                {substitutionForm.reason !== 'brand_selection' &&
+                  (substituteOrigin?.comboComponents.length ?? 0) > 1 && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 dark:border-amber-700 dark:bg-amber-900/20">
+                    <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                      Combination product: {substituteOrigin?.comboComponents.join(' + ')}
+                    </p>
+                    <p className="text-xs text-amber-800 dark:text-amber-300">
+                      A single generic cannot replace every ingredient. Split the line into its
+                      components to dispense each one, or choose a combination that contains all of them.
+                    </p>
+                    {substitutionMed?.can_split_combo && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5"
+                        onClick={() => {
+                          if (!substitutionMed) return;
+                          setShowSubstitutionModal(false);
+                          void handleSplitComboMedication(substitutionMed);
+                        }}
+                      >
+                        <GitBranch className="h-3.5 w-3.5" />
+                        Split into components
+                      </Button>
+                    )}
+                  </div>
+                )}
+
                 {/* Search for Substitute */}
                 <div>
                   <Label className="text-sm">
-                    {substitutionForm.reason === 'brand_selection' ? 'Search Brand *' : 'Search Substitute Generic *'}
+                    {substitutionForm.reason === 'brand_selection' ? 'Search Brand' : 'Search all generics'}
                   </Label>
                   <div className="relative mt-1">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -2761,7 +2932,9 @@ export default function PrescriptionsPage() {
                   <p className="text-xs text-muted-foreground mt-1">
                     {substitutionForm.reason === 'brand_selection'
                       ? 'Find the specific brand to dispense'
-                      : 'Find an alternative generic to substitute'}
+                      : substituteSearchQuery.trim().length === 1
+                        ? 'Type at least 2 characters to search the full catalogue; leave empty for related alternatives.'
+                        : 'Related alternatives are listed by default. Type 2+ characters to search the full catalogue.'}
                   </p>
                 </div>
 
@@ -2773,19 +2946,37 @@ export default function PrescriptionsPage() {
                       Searching...
                     </div>
                   ) : (() => {
-                    // Both modals use substituteSearchResults from server-side search
-                    const displayedOptions = substituteSearchResults;
+                    const displayedOptions =
+                      substitutionForm.reason === 'brand_selection'
+                        ? brandSelectionOptions
+                        : substituteSearchResults;
                     return displayedOptions.length > 0 ? (
-                    displayedOptions
-                      .sort((a, b) => (b.stock || 0) - (a.stock || 0))
-                      .map(sub => (
-                            <div
+                      displayedOptions.map(sub => {
+                        const brandOutOfStock =
+                          substitutionForm.reason === 'brand_selection' &&
+                          (Number(sub.stock) || 0) <= 0;
+                        const genericOutOfStock =
+                          substitutionForm.reason !== 'brand_selection' &&
+                          sub.type === 'generic' &&
+                          !hasDispensableStock(sub);
+                        const optionDisabled = brandOutOfStock || genericOutOfStock;
+                        return (
+                            <button
+                              type="button"
                               key={sub.id}
-                              onClick={() => setSubstitutionForm({ ...substitutionForm, selectedSubstitute: sub.id })}
-                              className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
-                                substitutionForm.selectedSubstitute === sub.id
-                                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
-                                  : 'border-transparent hover:border-amber-300 hover:bg-muted/50'
+                              disabled={optionDisabled}
+                              aria-pressed={substitutionForm.selectedSubstitute === sub.id}
+                              onClick={() => {
+                                if (optionDisabled) return;
+                                setSubstitutionForm({ ...substitutionForm, selectedSubstitute: sub.id });
+                              }}
+                              title={optionDisabled ? `${sub.name} has no dispensable stock` : undefined}
+                              className={`w-full text-left p-2.5 rounded-lg border transition-all ${
+                                optionDisabled
+                                  ? 'border-dashed border-muted-foreground/40 bg-muted/20 opacity-70 cursor-not-allowed'
+                                  : substitutionForm.selectedSubstitute === sub.id
+                                    ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20 cursor-pointer'
+                                    : 'border-transparent hover:border-amber-300 hover:bg-muted/50 cursor-pointer'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -2799,6 +2990,21 @@ export default function PrescriptionsPage() {
                                   }`}>
                                     {sub.type}
                                   </Badge>
+                                  {brandOutOfStock && (
+                                    <Badge className="text-[10px] px-1.5 py-0 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300">
+                                      Out of stock
+                                    </Badge>
+                                  )}
+                                  {genericOutOfStock && (
+                                    <Badge className="text-[10px] px-1.5 py-0 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300">
+                                      No dispensable stock
+                                    </Badge>
+                                  )}
+                                  {sub.type === 'generic' && !genericOutOfStock && (
+                                    <Badge className="text-[10px] px-1.5 py-0 bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                                      In stock
+                                    </Badge>
+                                  )}
                                   {sub.isNearExpiry && (
                                     <Badge className="text-[10px] px-1.5 py-0 bg-amber-500 text-white">
                                       Near Expiry
@@ -2820,7 +3026,21 @@ export default function PrescriptionsPage() {
                                   <CheckCircle2 className="h-4 w-4 text-amber-500 flex-shrink-0" />
                                 )}
                               </div>
-                              {sub.type !== 'generic' && (
+                              {sub.type === 'generic' ? (
+                                <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
+                                  <span>
+                                    Available:{' '}
+                                    <strong className={genericOutOfStock ? 'text-red-600' : 'text-emerald-600'}>
+                                      {Math.round(Number(sub.available_stock || 0)).toLocaleString()}
+                                    </strong>
+                                  </span>
+                                  {typeof sub.brand_count === 'number' && (
+                                    <span>
+                                      {sub.brand_count} {sub.brand_count === 1 ? 'brand' : 'brands'} in catalogue
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
                                 <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
                                   <span>
                                     Stock:{' '}
@@ -2833,21 +3053,106 @@ export default function PrescriptionsPage() {
                                   ) : null}
                                 </div>
                               )}
-                            </div>
-                          ))
+                            </button>
+                        );
+                      })
                   ) : substitutionForm.reason === 'brand_selection' ? (
                     <div className="text-center py-8 text-muted-foreground text-sm">
-                      No brands available in dispensary for this generic.
+                      {hasAnyBrandOption
+                        ? `No brands match “${substituteSearchQuery.trim()}”.`
+                        : 'No brands are defined for this generic in the catalogue.'}
                     </div>
                   ) : (
                     <div className="text-center py-8 text-muted-foreground text-sm">
                       {substituteSearchQuery.trim().length >= 2
                         ? `No substitute generics found matching "${substituteSearchQuery}"`
-                        : 'No substitute generics available. Try searching by name.'}
+                        : substituteSearchQuery.trim().length === 1
+                          ? 'Type at least 2 characters to search all generics.'
+                          : 'No related alternatives are defined for this generic. Search to look across the full catalogue.'}
                     </div>
                   )
                 })()}
                 </div>
+
+                {substitutionForm.reason !== 'brand_selection' &&
+                  substituteSearchResults.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span>
+                      Showing {substituteSearchResults.length} of{' '}
+                      {Math.max(substituteSearchTotal, substituteSearchResults.length)}
+                    </span>
+                    {canLoadMoreSubstitutes && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="gap-1.5"
+                        disabled={isLoadingMoreSubstitutes}
+                        onClick={() => {
+                          void performSubstituteSearch(
+                            substituteSearchQuery,
+                            'substitute',
+                            substituteSearchPage + 1,
+                            true,
+                          );
+                        }}
+                      >
+                        {isLoadingMoreSubstitutes && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        Load more
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {substitutionForm.reason === 'brand_selection' &&
+                  !isSearchingSubstitutes &&
+                  !isLoadingBrands &&
+                  !hasInStockBrandOption && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 dark:border-amber-700 dark:bg-amber-900/20">
+                    <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                      {hasAnyBrandOption
+                        ? 'No in-stock brands for this generic.'
+                        : 'No brands are defined for this generic.'}
+                    </p>
+                    <p className="text-xs text-amber-800 dark:text-amber-300">
+                      {hasAnyBrandOption
+                        ? 'The brand exists in the catalogue but has no dispensary stock. Split the combination into its components, or substitute another generic.'
+                        : 'Split the combination into its components, or substitute another generic.'}
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {substitutionMed?.can_split_combo && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5"
+                          onClick={() => {
+                            if (!substitutionMed) return;
+                            setShowSubstitutionModal(false);
+                            void handleSplitComboMedication(substitutionMed);
+                          }}
+                        >
+                          <GitBranch className="h-3.5 w-3.5" />
+                          Split into components
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="gap-1.5"
+                        onClick={() => {
+                          if (substitutionMed) void openSubstitutionForMed(substitutionMed);
+                        }}
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5" />
+                        Substitute another generic
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Brand selection when substituting with generic */}
                 {substitutionForm.reason !== 'brand_selection' &&
@@ -2862,12 +3167,14 @@ export default function PrescriptionsPage() {
                     ) : substituteBrandOptions.length > 0 ? (
                       <div className="space-y-2 max-h-[140px] overflow-y-auto border rounded-lg p-2">
                         {substituteBrandOptions.map((brand) => (
-                          <div
+                          <button
+                            type="button"
                             key={brand.id}
                             onClick={() =>
                               setSubstitutionForm((f) => ({ ...f, selectedSubstituteBrand: brand.id }))
                             }
-                            className={`p-2.5 rounded-lg border cursor-pointer transition-all ${
+                            aria-pressed={substitutionForm.selectedSubstituteBrand === brand.id}
+                            className={`w-full text-left p-2.5 rounded-lg border cursor-pointer transition-all ${
                               substitutionForm.selectedSubstituteBrand === brand.id
                                 ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20'
                                 : 'border-transparent hover:border-emerald-300 hover:bg-muted/50'
@@ -2898,12 +3205,13 @@ export default function PrescriptionsPage() {
                                 </strong>
                               </span>
                             </div>
-                          </div>
+                          </button>
                         ))}
                       </div>
                     ) : (
                       <p className="text-sm text-muted-foreground py-2">
-                        No in-stock brands available for this generic.
+                        No brands have dispensable stock for this generic. Go back and choose another
+                        generic, or split the combination.
                       </p>
                     )}
                   </div>
@@ -2919,6 +3227,47 @@ export default function PrescriptionsPage() {
                     className="mt-1"
                   />
                 </div>
+
+                {/* Substitution safety warnings */}
+                {substitutionForm.reason !== 'brand_selection' &&
+                  substituteIsGeneric &&
+                  (substituteFormConflict || substituteDropsCombo || substituteCrossClass) && (
+                  <div className="space-y-2">
+                    {substituteFormConflict && (
+                      <div className="rounded-lg border border-red-300 bg-red-50 p-3 dark:border-red-800 dark:bg-red-900/20">
+                        <p className="text-sm font-medium text-red-800 dark:text-red-300">
+                          This substitution cannot be recorded
+                        </p>
+                        <p className="text-xs text-red-700 dark:text-red-400 mt-1">
+                          {substituteFormConflict}
+                        </p>
+                      </div>
+                    )}
+                    {substituteDropsCombo && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/20">
+                        <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                          Other ingredients would be dropped
+                        </p>
+                        <p className="text-xs text-amber-800 dark:text-amber-300 mt-1">
+                          {substituteOrigin?.comboComponents.join(' + ')} is a combination. Selecting{' '}
+                          {selectedSubstituteOption?.name} replaces the whole line and omits the other
+                          ingredient(s). Split the line if the patient needs each component.
+                        </p>
+                      </div>
+                    )}
+                    {substituteCrossClass && !substituteDropsCombo && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-900/20">
+                        <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                          Different therapeutic class
+                        </p>
+                        <p className="text-xs text-amber-800 dark:text-amber-300 mt-1">
+                          {selectedSubstituteOption?.name} does not share an ingredient or category with{' '}
+                          {substituteOrigin?.name}. Confirm the clinical rationale before continuing.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Summary */}
                 {substitutionForm.reason &&
@@ -2970,6 +3319,9 @@ export default function PrescriptionsPage() {
                 disabled={
                   !substitutionForm.reason ||
                   !substitutionForm.selectedSubstitute ||
+                  selectedBrandOutOfStock ||
+                  selectedGenericOutOfStock ||
+                  Boolean(substituteFormConflict) ||
                   (substitutionForm.reason !== 'brand_selection' &&
                     substituteSearchResults.find((s) => s.id === substitutionForm.selectedSubstitute)?.type === 'generic' &&
                     !substitutionForm.selectedSubstituteBrand)

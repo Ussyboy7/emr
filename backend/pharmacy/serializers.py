@@ -97,6 +97,11 @@ class GenericMedicationSerializer(serializers.ModelSerializer):
                 attrs["unit"] = "capsule"
         return attrs
 
+    # Annotated by GenericMedicationViewSet.get_queryset(). Read-only so the
+    # substitute picker can show which generics are actually dispensable.
+    available_stock = serializers.FloatField(read_only=True, default=0)
+    brand_count = serializers.IntegerField(read_only=True, default=0)
+
     class Meta:
         model = GenericMedication
         fields = "__all__"
@@ -382,6 +387,7 @@ class PrescriptionItemSerializer(serializers.ModelSerializer):
     can_split_combo = serializers.SerializerMethodField()
     combo_components = serializers.SerializerMethodField()
     prescribing_record_only = serializers.SerializerMethodField()
+    substituted_by_name = serializers.SerializerMethodField()
     prescription = serializers.PrimaryKeyRelatedField(
         read_only=True
     )  # Make prescription read-only for nested writes
@@ -568,6 +574,13 @@ class PrescriptionItemSerializer(serializers.ModelSerializer):
     def get_can_split_combo(self, obj):
         if getattr(obj, "superseded_at", None):
             return False
+        if getattr(obj, "substituted_at", None):
+            # The dispensed product is no longer the combination.
+            return False
+        if obj.medication_id and obj.generic_id:
+            medication_generic_id = getattr(obj.medication, "generic_id", None)
+            if medication_generic_id and medication_generic_id != obj.generic_id:
+                return False
         if getattr(obj, "is_dispensed", False):
             return False
         if float(getattr(obj, "dispensed_quantity", 0) or 0) > 0:
@@ -577,6 +590,13 @@ class PrescriptionItemSerializer(serializers.ModelSerializer):
     @extend_schema_field(OpenApiTypes.STR)
     def get_prescribing_record_only(self, obj):
         return bool(getattr(obj, "superseded_at", None))
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_substituted_by_name(self, obj):
+        user = getattr(obj, "substituted_by", None)
+        if not user:
+            return ""
+        return user.get_full_name() or user.username
 
     class Meta:
         model = PrescriptionItem
@@ -607,11 +627,22 @@ class PrescriptionItemSerializer(serializers.ModelSerializer):
             "superseded_at",
             "superseded_split_into_ids",
             "prescribing_record_only",
+            "substituted_from_name",
+            "substituted_from_generic",
+            "substitution_reason",
+            "substitution_notes",
+            "substituted_at",
+            "substituted_by_name",
         ]
         read_only_fields = [
             "prescription",
             "superseded_at",
             "superseded_split_into_ids",
+            "substituted_from_name",
+            "substituted_from_generic",
+            "substitution_reason",
+            "substitution_notes",
+            "substituted_at",
         ]
 
 
@@ -904,6 +935,89 @@ class DispenseSerializer(serializers.ModelSerializer):
         model = Dispense
         fields = "__all__"
         read_only_fields = ["dispense_id", "dispensed_at"]
+
+
+class DispenseHistoryLineSerializer(serializers.ModelSerializer):
+    """One dispensed medication line inside a grouped history record."""
+
+    medication_name = serializers.CharField(source="medication.name", read_only=True)
+    prescribed_generic_name = serializers.CharField(
+        source="prescribed_generic_name_snapshot", read_only=True
+    )
+    prescribed_medication_name = serializers.CharField(
+        source="prescribed_medication_name_snapshot", read_only=True
+    )
+    prescribed_unit = serializers.CharField(
+        source="prescribed_unit_snapshot", read_only=True
+    )
+    dispense_context = serializers.CharField(
+        source="dispense_context_snapshot", read_only=True
+    )
+    medication_pack_size = serializers.SerializerMethodField(read_only=True)
+
+    @extend_schema_field(OpenApiTypes.INT)
+    def get_medication_pack_size(self, obj):
+        if not obj.medication_id:
+            return None
+        return getattr(obj.medication, "pack_size", None)
+
+    class Meta:
+        model = Dispense
+        fields = [
+            "id",
+            "dispense_id",
+            "medication_name",
+            "prescribed_generic_name",
+            "prescribed_medication_name",
+            "prescribed_unit",
+            "dispense_context",
+            "quantity",
+            "unit",
+            "quantity_entry_mode",
+            "medication_pack_size",
+            "dispensed_at",
+        ]
+
+
+class DispenseHistoryPrescriptionLineSerializer(serializers.ModelSerializer):
+    """Prescription line with its current issued quantity and dispense rows."""
+
+    medication_name = serializers.SerializerMethodField()
+    status = serializers.SerializerMethodField()
+    dispenses = DispenseHistoryLineSerializer(
+        source="history_dispenses", many=True, read_only=True
+    )
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_medication_name(self, obj):
+        if obj.medication_id:
+            return obj.medication.name
+        if obj.generic_id:
+            return obj.generic.name
+        return "Medication"
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_status(self, obj):
+        if obj.superseded_at:
+            return "Superseded"
+        if obj.dispensed_quantity >= obj.quantity:
+            return "Dispensed"
+        if obj.dispensed_quantity > 0:
+            return "Partially dispensed"
+        return "Not dispensed"
+
+    class Meta:
+        model = PrescriptionItem
+        fields = [
+            "id",
+            "medication_name",
+            "quantity",
+            "unit",
+            "dispensed_quantity",
+            "status",
+            "superseded_at",
+            "dispenses",
+        ]
 
 
 class StockRequestItemSerializer(serializers.ModelSerializer):

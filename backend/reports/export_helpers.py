@@ -35,6 +35,7 @@ TABLE_KEYS = (
     "daily_data",
     "monthly_data",
     "dispensed_items",
+    "by_pharmacist",
     "top_facilities",
     "monthly_trend",
     "category_breakdown",

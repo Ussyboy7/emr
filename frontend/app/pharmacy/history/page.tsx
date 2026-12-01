@@ -12,42 +12,18 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { usePharmacyPageAuth } from '@/hooks/use-pharmacy-page-auth';
 import { pharmacyService } from '@/lib/services';
-import { formatIssuedQuantityDisplay } from '@/lib/pharmacy/dispense-quantity';
+import {
+  mapDispenseHistoryGroup,
+  type DispenseHistoryRecord,
+} from '@/lib/pharmacy/dispense-history';
 import { PatientAvatar } from "@/components/shared/PatientAvatar";
 import { resolvePatientPhoto } from "@/lib/patient-photo";
-import { formatDisplayDateMedium, formatDisplayTime } from '@/lib/dates';
-import { formatWaitMinutes, waitMinutesBetween } from '@/lib/pharmacy/wait-duration';
+import { formatWaitMinutes } from '@/lib/pharmacy/wait-duration';
 import { getServerToday, peekServerTimezone } from '@/lib/utils/serverTime';
 import { 
   History, Search, Eye, Clock, CheckCircle2, Pill, Calendar, Package,
   TrendingUp, Loader2, AlertTriangle
 } from 'lucide-react';
-
-// Type definitions
-interface DispenseHistoryRecord {
-  id: string;
-  prescriptionId: string;
-  patient: { name: string; id: string; mrn: string; age: number; gender: string };
-  medications: Array<{
-    prescribed: string;
-    dispensed: string;
-    quantity: number;
-    quantityDisplay: string;
-    unit?: string;
-    prescribedUnit?: string;
-    isSubstituted: boolean;
-    context?: 'as_selected_brand' | 'brand_selected_from_generic' | 'substituted';
-  }>;
-  doctor: string;
-  pharmacist: string;
-  dispensedAt: string;
-  date: string;
-  time: string;
-  status: string;
-  waitTime: string;
-  substitutions: number;
-  location_clinic_name?: string;
-}
 
 export default function DispenseHistoryPage() {
   const { ready, handleAuthError } = usePharmacyPageAuth();
@@ -105,6 +81,7 @@ export default function DispenseHistoryPage() {
         pharmacyService.getDispenseHistory({
           page: currentPage,
           page_size: itemsPerPage,
+          group_by: 'prescription',
           search: debouncedSearch.trim() || undefined,
           gender: genderFilter !== 'all' ? genderFilter : undefined,
           date_preset: dateFilter !== 'all' ? dateFilter : undefined,
@@ -115,76 +92,7 @@ export default function DispenseHistoryPage() {
         throw new Error('Server timezone unavailable. Check /common/server-time/.');
       }
       setTotalCount(response.count || response.results.length);
-      // Transform API data to frontend format
-      const transformed = await Promise.all(response.results.map(async (dispense: any) => {
-        // Extract patient details from prescription
-        const prescription = dispense.prescription_details || {};
-        const patientDetails = prescription.patient_details || {};
-        const patientName = dispense.patient_name ?? patientDetails.name ?? '';
-        const patientId = patientDetails.patient_id || '';
-        const patientMRN = patientDetails.patient_id || patientDetails.mrn || '';
-        const patientAge = patientDetails.age || 0;
-        const patientGender = patientDetails.gender || '';
-        
-        // Extract doctor details
-        const doctorName = prescription.prescribed_by_name || prescription.doctor_name || '';
-        const locationClinicName = dispense.location_clinic_name || (prescription as any).location_clinic_name || '';
-        
-        const context = (dispense.dispense_context || undefined) as 'as_selected_brand' | 'brand_selected_from_generic' | 'substituted' | undefined;
-        const prescribedName =
-          context === 'brand_selected_from_generic'
-            ? (dispense.prescribed_generic_name || '')
-            : (dispense.prescribed_medication_name || '');
-        const dispensedName = dispense.medication_name || '';
-        const quantityUnits = Number(dispense.quantity || 0);
-        const quantityDisplay = formatIssuedQuantityDisplay(
-          quantityUnits,
-          { pack_size: dispense.medication_pack_size, unit: dispense.unit },
-          dispense.quantity_entry_mode
-        );
-        const medications = [{
-          prescribed: prescribedName,
-          dispensed: dispensedName,
-          quantity: quantityUnits,
-          quantityDisplay,
-          unit: dispense.unit || '',
-          prescribedUnit: dispense.prescribed_unit || '',
-          isSubstituted: context === 'substituted',
-          context,
-        }];
-        
-        // Count substitutions
-        const substitutions = medications.filter((m: any) => m.context === 'substituted').length;
-        
-        const dispensingStartedAt = prescription.dispensing_started_at as string | undefined;
-        const dispensedAt = dispense.dispensed_at as string;
-        const waitMins = waitMinutesBetween(dispensingStartedAt, dispensedAt);
-        const waitTime = formatWaitMinutes(waitMins);
-        
-        return {
-          id: dispense.dispense_id || dispense.id.toString(),
-          prescriptionId: dispense.prescription?.toString() || prescription.prescription_id || '',
-          patient: {
-            name: patientName,
-            id: patientId,
-            mrn: patientMRN,
-            age: patientAge,
-            gender: patientGender,
-            photo: patientDetails.photo || null,
-          },
-          medications,
-          doctor: doctorName,
-          pharmacist: dispense.dispensed_by_name || '',
-          dispensedAt,
-          date: formatDisplayDateMedium(dispensedAt),
-          time: formatDisplayTime(dispensedAt),
-          status: 'Dispensed',
-          waitTime,
-          substitutions,
-          location_clinic_name: locationClinicName,
-        };
-      }));
-      setHistory(transformed);
+      setHistory(response.results.map(mapDispenseHistoryGroup));
     } catch (err: any) {
       if (handleAuthError(err)) return;
       setError(err.message || 'Failed to load dispense history');
@@ -209,6 +117,9 @@ export default function DispenseHistoryPage() {
       avgWaitLabel: formatWaitMinutes(summaryStats.avg_wait_minutes),
     };
   }, [summaryStats]);
+
+  const filtersActive =
+    dateFilter !== 'all' || genderFilter !== 'all' || debouncedSearch.trim().length > 0;
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -249,7 +160,7 @@ export default function DispenseHistoryPage() {
             <CardContent className="p-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-sm text-muted-foreground">Total Dispensed</p>
+                  <p className="text-sm text-muted-foreground">Prescriptions Dispensed</p>
                   <p className="text-2xl sm:text-3xl font-bold text-violet-500 tabular-nums mt-1">
                     {summaryLoading ? '—' : stats ? stats.total.toLocaleString() : '—'}
                   </p>
@@ -258,7 +169,9 @@ export default function DispenseHistoryPage() {
                   <Package className="h-5 w-5 text-violet-500" />
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground mt-1">All time records</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                {filtersActive ? 'Matching prescriptions' : 'All time prescriptions'}
+              </p>
             </CardContent>
           </Card>
           <Card>
@@ -274,7 +187,7 @@ export default function DispenseHistoryPage() {
                   <Calendar className="h-5 w-5 text-emerald-500" />
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground mt-1">Dispensed today</p>
+              <p className="text-xs text-muted-foreground mt-1">Prescriptions today</p>
             </CardContent>
           </Card>
           <Card>
@@ -290,7 +203,7 @@ export default function DispenseHistoryPage() {
                   <TrendingUp className="h-5 w-5 text-amber-500" />
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground mt-1">With substitutions</p>
+              <p className="text-xs text-muted-foreground mt-1">Prescriptions with substitutions</p>
             </CardContent>
           </Card>
           <Card>
@@ -306,7 +219,7 @@ export default function DispenseHistoryPage() {
                   <Clock className="h-5 w-5 text-blue-500" />
                 </div>
               </div>
-              <p className="text-xs text-muted-foreground mt-1">Average processing</p>
+              <p className="text-xs text-muted-foreground mt-1">Average per prescription</p>
             </CardContent>
           </Card>
         </div>
@@ -384,7 +297,9 @@ export default function DispenseHistoryPage() {
                               {record.substitutions} Sub
                             </Badge>
                           )}
-                          <Badge variant="secondary" className="text-[10px] px-1.5 py-0">{record.medications.length} meds</Badge>
+                          <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                            {record.medications.length} med{record.medications.length === 1 ? '' : 's'}
+                          </Badge>
                         </div>
                         <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => handleViewDetails(record)}>
                           <Eye className="h-4 w-4 text-muted-foreground hover:text-primary" />
@@ -393,9 +308,7 @@ export default function DispenseHistoryPage() {
                       
                       {/* Row 2: Details */}
                       <div className="flex items-center gap-2 text-xs text-muted-foreground mt-1 flex-wrap">
-                        <span className="font-mono">{record.id}</span>
-                        <span>•</span>
-                        <span>RX {record.prescriptionId}</span>
+                        <span className="font-mono">{record.prescriptionId}</span>
                         {record.doctor ? (
                           <>
                             <span>•</span>
@@ -413,6 +326,11 @@ export default function DispenseHistoryPage() {
                         <span>•</span>
                         <span>{record.waitTime} wait</span>
                       </div>
+                      {record.medications.length > 0 && (
+                        <p className="text-xs text-muted-foreground mt-1 truncate">
+                          {record.medications.map((med) => med.dispensed).filter(Boolean).join(', ')}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </CardContent>
@@ -454,7 +372,7 @@ export default function DispenseHistoryPage() {
                 <Package className="h-5 w-5 text-violet-500" />
                 <div>
                   <div className="text-xl font-bold">Dispense Record - {selectedRecord?.patient.name}</div>
-                  <div className="text-sm text-muted-foreground">ID: {selectedRecord?.id}</div>
+                  <div className="text-sm text-muted-foreground">ID: {selectedRecord?.prescriptionId}</div>
                 </div>
               </DialogTitle>
             </DialogHeader>
@@ -505,65 +423,59 @@ export default function DispenseHistoryPage() {
                   )}
                 </div>
 
-                {/* Medications List */}
+                {/* Every prescribed medication line, including lines not yet dispensed */}
                 <div>
                   <h4 className="font-semibold mb-3 flex items-center gap-2">
                     <Pill className="h-4 w-4 text-violet-500" />
-                    Dispensed Medications ({selectedRecord.medications.length})
+                    Prescribed Medications ({selectedRecord.prescriptionLines.filter((line) => line.dispensedQuantity > 0).length} of {selectedRecord.prescriptionLines.length} dispensed)
                   </h4>
                   <div className="space-y-2">
-                    {selectedRecord.medications.map((med, index) => (
-                      <div 
-                        key={index}
-                        className={`p-4 rounded-lg border ${med.isSubstituted ? 'border-amber-300 bg-amber-50 dark:bg-amber-900/20' : 'border-gray-200 bg-gray-50 dark:bg-gray-800/50'}`}
-                      >
-                        <div className="flex items-start justify-between">
-                          <div className="flex-1">
-                            {med.context === 'substituted' || med.context === 'brand_selected_from_generic' ? (
-                              <div className="space-y-2">
-                                {/* Show prescribed and what was actually dispensed */}
-                                <div className="flex items-center gap-2">
-                                  <div className="w-6 h-6 bg-amber-100 dark:bg-amber-900/50 rounded-full flex items-center justify-center flex-shrink-0">
-                                    <Pill className="h-3 w-3 text-amber-600" />
-                                  </div>
-                                  <div>
-                                    <p className="text-sm text-muted-foreground">{med.prescribed}</p>
-                                    <p className="text-xs text-muted-foreground">Prescribed</p>
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-2 ml-8">
-                                  <div className="w-6 h-6 bg-emerald-100 dark:bg-emerald-900/50 rounded-full flex items-center justify-center flex-shrink-0">
-                                    <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                                  </div>
-                                  <div>
-                                    <p className="font-semibold text-emerald-900 dark:text-emerald-400">{med.dispensed}</p>
-                                    <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                                      {med.context === 'substituted' ? 'Dispensed (Substituted)' : 'Dispensed (Brand selected)'}
-                                    </p>
-                                  </div>
-                                </div>
-                                <Badge className="bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/50 dark:text-amber-400 ml-8" variant="outline">
-                                  {med.context === 'substituted' ? 'Substituted' : 'Brand selected'}
-                                </Badge>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2">
-                                <div className="w-6 h-6 bg-emerald-100 dark:bg-emerald-900/50 rounded-full flex items-center justify-center flex-shrink-0">
-                                  <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                                </div>
-                                <div>
-                                  <p className="font-semibold">{med.dispensed}</p>
-                                  <p className="text-xs text-muted-foreground">Dispensed as prescribed</p>
-                                </div>
-                              </div>
-                            )}
+                    {selectedRecord.prescriptionLines.map((line) => {
+                      const statusClasses =
+                        line.status === 'Dispensed'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-900/20 dark:text-emerald-300'
+                          : line.status === 'Partially dispensed'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-900/20 dark:text-amber-300'
+                            : 'border-muted bg-muted/40 text-muted-foreground';
+                      return (
+                        <div key={line.id} className="rounded-lg border bg-card p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-semibold">{line.name}</p>
+                              {line.status === 'Superseded' && (
+                                <p className="text-xs text-muted-foreground mt-1">Prescribing record only; replaced by split medication lines.</p>
+                              )}
+                            </div>
+                            <Badge variant="outline" className={statusClasses}>{line.status}</Badge>
                           </div>
-                          <div className="flex items-center gap-2 ml-4">
-                            <span className="font-bold text-lg">×{med.quantityDisplay}</span>
+                          <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
+                            <div>
+                              <span className="text-muted-foreground">Prescribed:</span>
+                              <p className="font-medium">{line.prescribedQuantity} {line.prescribedUnit}</p>
+                            </div>
+                            <div>
+                              <span className="text-muted-foreground">Dispensed:</span>
+                              <p className="font-medium">{line.dispensedQuantity} {line.dispensedUnit}</p>
+                            </div>
                           </div>
+                          {line.dispenses.length > 0 && (
+                            <div className="mt-3 space-y-2 border-t pt-3">
+                              {line.dispenses.map((dispense) => (
+                                <div key={dispense.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                                  <div className="flex items-center gap-2">
+                                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                    <span>{dispense.dispensed}</span>
+                                    {dispense.isSubstituted && <Badge variant="outline">Substituted</Badge>}
+                                    {dispense.context === 'brand_selected_from_generic' && <Badge variant="outline">Brand selected</Badge>}
+                                  </div>
+                                  <span className="text-muted-foreground">Issued: {dispense.quantityDisplay}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>

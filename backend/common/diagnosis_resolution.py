@@ -1,16 +1,14 @@
 """
 Resolve ICD-10 diagnoses for order text and clinical reports.
 
-Handles nursing-pool placeholders by falling back to the patient's last
-structured consultation diagnosis.
+Only the order's linked consultation or its own structured diagnosis text is
+used. No patient-wide or visit-wide historical fallback is applied.
 """
 
 from __future__ import annotations
 
 import re
-from typing import TypedDict
-
-from consultation.models import Diagnosis
+from typing import Any, TypedDict
 
 TYPE_PREFIX_RE = re.compile(r"^\[(Primary|Secondary|Differential)\]\s*", re.I)
 
@@ -18,6 +16,10 @@ NURSING_POOL_PLACEHOLDERS = frozenset(
     {
         "nursing pool check-in — physiotherapy",
         "nursing pool check-in — eye clinic",
+        "awaiting physiotherapy assessment",
+        "multi-clinic visit — physiotherapy",
+        "multi-clinic visit - physiotherapy",
+        "multi-clinic visit",
     }
 )
 
@@ -101,43 +103,32 @@ def _diagnosis_model_rows(diagnoses: list) -> list[ResolvedDiagnosis]:
     return out
 
 
-def last_patient_diagnosis_rows(patient_id: int) -> list[ResolvedDiagnosis]:
-    """Most recent completed consultation diagnoses for a patient."""
-    if not patient_id:
-        return []
-    qs = (
-        Diagnosis.objects.filter(
-            patient_id=patient_id,
-            icd10_code__isnull=False,
-            session__status="completed",
-        )
-        .select_related("icd10_code", "session")
-        .order_by("-diagnosed_at", "-id")
-    )
-    latest_session_id = qs.values_list("session_id", flat=True).first()
-    if not latest_session_id:
-        return []
-    session_rows = list(qs.filter(session_id=latest_session_id))
-    return _diagnosis_model_rows(session_rows)
+def resolve_order_diagnoses(
+    *,
+    order: Any = None,
+    consultation_session: Any = None,
+    diagnosis_text: str | None = None,
+) -> list[ResolvedDiagnosis]:
+    """Resolve ICD-10 rows from the linked consultation or the order's own text.
 
+    No patient-wide or visit-wide diagnosis fallback is used.
+    """
+    session = consultation_session
+    if session is None and order is not None:
+        session = getattr(order, "consultation_session", None)
 
-def format_diagnosis_rows(rows: list[ResolvedDiagnosis]) -> str:
-    """Serialize resolved rows to order diagnosis text format."""
-    lines: list[str] = []
-    for row in rows:
-        code = (row.get("code") or "").strip()
-        name = (row.get("name") or "").strip()
-        dtype = row.get("type") or "Primary"
-        if code and name:
-            lines.append(f"[{dtype}] {code} - {name}")
-        elif name:
-            lines.append(f"[{dtype}] {name}")
-        elif code:
-            lines.append(f"[{dtype}] {code}")
-    return "\n".join(lines)
+    if session is not None and getattr(session, "id", None):
+        try:
+            rows = _diagnosis_model_rows(
+                list(session.diagnoses.select_related("icd10_code").all())
+            )
+            if rows:
+                return rows
+        except Exception:
+            pass
 
-
-def resolve_patient_diagnosis_text(patient_id: int) -> str:
-    rows = last_patient_diagnosis_rows(patient_id)
-    return format_diagnosis_rows(rows)
+    text = diagnosis_text
+    if text is None and order is not None:
+        text = getattr(order, "diagnosis", None) or ""
+    return parse_order_diagnosis_text(text or "")
 

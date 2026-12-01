@@ -30,5 +30,13 @@ export default defineConfig({
       dependencies: ['setup'],
       testIgnore: /auth\.setup\.ts/,
     },
+    {
+      name: 'idle-redirect',
+      testMatch: /idle-timeout-redirect\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        storageState: { cookies: [], origins: [] },
+      },
+    },
   ],
 });

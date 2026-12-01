@@ -357,9 +357,8 @@ class EyeOrderViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         created = False
         if order is None:
             from common.order_location import resolve_order_location_clinic
-            from common.diagnosis_resolution import resolve_patient_diagnosis_text
 
-            diagnosis_text = resolve_patient_diagnosis_text(visit.patient_id)
+            diagnosis_text = ""
             create_kwargs = dict(
                 patient_id=visit.patient_id,
                 visit_id=visit_id,
@@ -444,6 +443,15 @@ class EyeSessionViewSet(CompletedSessionListMixin, FacilityScopedMixin, viewsets
 
     def partial_update(self, request, *args, **kwargs):
         instance = self.get_object()
+        if instance.status != "completed" and str(request.data.get("status") or "").lower() == "completed":
+            from common.clinic_diagnoses import clinic_diagnosis_completion_error
+
+            error = clinic_diagnosis_completion_error(instance.order)
+            if error:
+                return Response(
+                    {"detail": error, "code": "clinic_diagnosis_required"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         ctype = (request.content_type or "").lower()
         if "multipart/form-data" in ctype:
             data: dict = {}

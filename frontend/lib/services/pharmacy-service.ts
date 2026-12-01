@@ -7,8 +7,16 @@ import { apiFetch, buildQueryString } from '../api-client';
 import { peekServerTodayApi, toApiDateFromInstant } from '../dates';
 import { PHARMACY_LOCATIONS } from '@/lib/constants/pharmacy-locations';
 import { MAX_LIST_PAGE_SIZE, DEFAULT_CATALOG_PAGE_SIZE } from '../pagination-constants';
+import type { DispenseHistoryGroupPayload } from '../pharmacy/dispense-history';
 import { logError, logWarn } from '../client-logger';
 import type { PartialUpdate, ApiResponse } from '../types/common';
+
+function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `disp-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 const toFiniteNumber = (value: unknown): number | undefined => {
   if (value === null || value === undefined) return undefined;
@@ -431,6 +439,9 @@ class PharmacyService {
     }
     return apiFetch<Dispense>(`/pharmacy/prescriptions/${prescriptionId}/dispense/`, {
       method: 'POST',
+      // The API client reuses this header when it retries a failed request, so
+      // a timeout after a committed dispense cannot create a second row.
+      headers: { 'Idempotency-Key': createIdempotencyKey() },
       body: JSON.stringify(body),
     });
   }
@@ -833,10 +844,11 @@ class PharmacyService {
     search?: string;
     gender?: string;
     date_preset?: string;
-  }): Promise<{ results: Dispense[]; count: number }> {
+    group_by?: 'prescription';
+  }): Promise<{ results: DispenseHistoryGroupPayload[]; count: number }> {
     const query = buildQueryString(params || {});
     const url = query ? `/pharmacy/history/${query}` : '/pharmacy/history/';
-    return await apiFetch<{ results: Dispense[]; count: number }>(url);
+    return await apiFetch<{ results: DispenseHistoryGroupPayload[]; count: number }>(url);
   }
 
   /** Dispense KPIs for the same filter set as the history list. */
@@ -1172,6 +1184,8 @@ class PharmacyService {
     search?: string;
     route?: string;
     dosage_form?: string;
+    /** Rank and restrict to generics related to this one (substitute picker). */
+    related_to_generic?: number | string;
     page?: number;
     page_size?: number;
   }): Promise<{ results: GenericMedication[]; count: number }> {
@@ -1294,44 +1308,17 @@ class PharmacyService {
   }
 
   /**
-   * Get available brands for a generic medication that are in stock
+   * Get available brands for a generic medication that are in stock.
+   *
+   * The API aggregates non-expired dispensary stock in a single query; the old
+   * implementation issued one inventory request per brand.
    */
   async getAvailableBrands(genericId: number): Promise<Medication[]> {
     try {
-      // Get medications linked to this generic that have inventory in dispensary
-      const response = await apiFetch<{ results: Medication[] }>(
-        `/pharmacy/medications/?generic=${genericId}&page_size=100`
+      const response = await apiFetch<Medication[] | { results: Medication[] }>(
+        `/pharmacy/generics/${genericId}/available-brands/`
       );
-      
-      // Filter for medications that have stock in dispensary
-      const medicationsWithStock = [];
-      for (const med of response.results) {
-        try {
-          const inventory = await this.getInventory({
-            medication: med.id.toString(),
-            location: PHARMACY_LOCATIONS.DISPENSARY,
-            page_size: MAX_LIST_PAGE_SIZE
-          });
-          
-          // Check if there's any non-expired stock
-          const hasStock = inventory.results.some(item => 
-            item.quantity > 0 && !item.is_expired
-          );
-          
-          if (hasStock) {
-            medicationsWithStock.push({
-              ...med,
-              available_stock: inventory.results.reduce((total, item) => 
-                item.is_expired ? total : total + item.quantity, 0
-              )
-            });
-          }
-        } catch (err) {
-          logWarn(`Could not check stock for ${med.name}:`, err);
-        }
-      }
-      
-      return medicationsWithStock;
+      return Array.isArray(response) ? response : response.results || [];
     } catch (error) {
       logError('Error fetching available brands:', error);
       return [];
@@ -1439,7 +1426,79 @@ export interface DrugInteraction {
   recommendation: string;
 }
 
+export interface PharmacyWaitingTimeMetrics {
+  measured_total: number;
+  average_total_minutes: number | null;
+  median_total_minutes: number | null;
+  p90_total_minutes: number | null;
+  longest_total_minutes: number | null;
+  measured_queue: number;
+  average_queue_minutes: number | null;
+  median_queue_minutes: number | null;
+  p90_queue_minutes: number | null;
+  measured_dispensing: number;
+  average_dispensing_minutes: number | null;
+  median_dispensing_minutes: number | null;
+  p90_dispensing_minutes: number | null;
+  within_target: number;
+  within_target_percentage: number | null;
+}
+
+export interface PharmacyWaitingTimeSummary extends PharmacyWaitingTimeMetrics {
+  completed_prescriptions: number;
+}
+
+export interface PharmacyWaitingTimePeriodRow extends PharmacyWaitingTimeMetrics {
+  sn: number;
+  period_label: string;
+  completed: number;
+}
+
+export interface PharmacyWaitingTimePharmacistRow extends PharmacyWaitingTimeMetrics {
+  pharmacist_id: number | null;
+  pharmacist: string;
+  completed: number;
+}
+
+export interface PharmacyWaitingTimeQueueStats {
+  as_of: string;
+  window_hours: number;
+  active_prescriptions: number;
+  average_wait_minutes: number | null;
+  longest_wait_minutes: number | null;
+  over_30_days: number;
+  by_status: Partial<Record<'pending' | 'dispensing' | 'partially_dispensed', number>>;
+}
+
+export type PharmacyWaitingTimeCurrentQueue = PharmacyWaitingTimeQueueStats;
+export type PharmacyWaitingTimeBacklog = PharmacyWaitingTimeQueueStats;
+
+export interface PharmacyWaitingTime {
+  target_minutes: number;
+  summary: PharmacyWaitingTimeSummary;
+  data: PharmacyWaitingTimePeriodRow[];
+  by_pharmacist: PharmacyWaitingTimePharmacistRow[];
+  current_queue: PharmacyWaitingTimeCurrentQueue;
+  backlog: PharmacyWaitingTimeBacklog;
+  methodology: Record<string, string>;
+}
+
+export interface PharmacyAnalyticsScope {
+  kind: 'facility' | 'all_facilities' | 'unassigned';
+  label: string;
+  facility_id: number | null;
+  facility_name: string | null;
+}
+
+export interface PharmacyWaitingTimeReport extends PharmacyWaitingTime {
+  period_start: string;
+  period_end: string;
+  group_by: 'day' | 'week' | 'month';
+  group_by_label: string;
+}
+
 export interface PharmacyAnalyticsSummary {
+  scope?: PharmacyAnalyticsScope;
   period: { start: string; end: string };
   dispensing: {
     dispense_events: number;
@@ -1452,6 +1511,7 @@ export interface PharmacyAnalyticsSummary {
     new_prescriptions: number;
     by_status: Record<string, number>;
   };
+  waiting_time?: PharmacyWaitingTime;
   hod_store?: {
     issue_events: number;
     total_quantity_all_units: number;

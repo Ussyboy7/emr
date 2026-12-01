@@ -88,7 +88,7 @@ class EyeClinicDiagnosisTests(APITestCase):
         order.refresh_from_db()
         self.assertEqual(order.clinic_diagnoses, [])
 
-    def test_report_ignores_the_referring_doctor_diagnosis(self):
+    def test_report_uses_order_diagnosis_text(self):
         order = self._order(
             clinic_diagnoses=[{"code": "H25", "name": "Senile cataract", "type": "Primary"}]
         )
@@ -96,18 +96,18 @@ class EyeClinicDiagnosisTests(APITestCase):
 
         report = build_eye_clinical_diagnosis_report(PERIOD_START, PERIOD_END)
 
-        self.assertEqual([row["code"] for row in report["data"]], ["H25"])
-        self.assertEqual(report["summary"]["uncoded_sessions"], 0)
+        # The restored report counts the order/consultation text, not the
+        # clinic-only picker value.
+        self.assertEqual([row["code"] for row in report["data"]], ["I10"])
 
     def test_report_counts_once_per_completed_session(self):
-        order = self._order(
-            clinic_diagnoses=[{"code": "H25", "name": "Senile cataract", "type": "Primary"}]
-        )
+        order = self._order(diagnosis="[Primary] H25 - Senile cataract")
         self._session(order, number=1, completed_at=_completed_at(3, 5))
         self._session(order, number=2, completed_at=_completed_at(3, 6))
 
         report = build_eye_clinical_diagnosis_report(PERIOD_START, PERIOD_END)
 
+        self.assertEqual(report["data"][0]["code"], "H25")
         self.assertEqual(report["data"][0]["count"], 2)
         self.assertEqual(report["summary"]["total_sessions"], 2)
 
@@ -124,16 +124,11 @@ class EyeClinicDiagnosisTests(APITestCase):
         self.assertEqual(rows[0]["order_details"]["clinic_diagnoses"][0]["code"], "H25")
         self.assertTrue(build_eye_session_pdf_bytes(session).startswith(b"%PDF"))
 
-    def test_report_counts_sessions_without_a_clinic_diagnosis_separately(self):
-        coded = self._order(
-            clinic_diagnoses=[{"code": "H25", "name": "Senile cataract", "type": "Primary"}]
-        )
-        self._session(coded, completed_at=_completed_at(3, 5))
-        uncoded = self._order()
-        self._session(uncoded, completed_at=_completed_at(3, 6))
+    def test_report_uses_order_diagnosis_without_clinic_diagnoses(self):
+        order = self._order()
+        self._session(order, completed_at=_completed_at(3, 5))
 
         report = build_eye_clinical_diagnosis_report(PERIOD_START, PERIOD_END)
 
-        self.assertEqual([row["code"] for row in report["data"]], ["H25"])
-        self.assertEqual(report["summary"]["total_sessions"], 2)
-        self.assertEqual(report["summary"]["uncoded_sessions"], 1)
+        self.assertEqual([row["code"] for row in report["data"]], ["I10"])
+        self.assertEqual(report["summary"]["total_sessions"], 1)

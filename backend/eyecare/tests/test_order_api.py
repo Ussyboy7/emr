@@ -1,8 +1,10 @@
 """Eye care order API tests — create, list, complete, RBAC."""
+from django.utils import timezone
 from rest_framework.test import APITestCase
 from rest_framework import status
 
 from common.tests.support import create_test_user, create_test_patient_visit
+from eyecare.models import EyeOrder, EyeSession
 
 
 class EyeOrderCreateTest(APITestCase):
@@ -79,10 +81,64 @@ class EyeOrderCompleteTest(APITestCase):
         self.client.force_authenticate(user=self.user)
 
     def test_complete_pending_order(self):
-        from eyecare.models import EyeOrder
         order = EyeOrder.objects.create(patient=self.patient, ordered_by=self.user)
         resp = self.client.post(f"/api/v1/eyecare/orders/{order.pk}/complete/")
         self.assertIn(resp.status_code, [status.HTTP_200_OK, status.HTTP_204_NO_CONTENT])
+
+    def test_session_completion_requires_clinic_diagnosis(self):
+        order = EyeOrder.objects.create(patient=self.patient, ordered_by=self.user)
+        session = EyeSession.objects.create(
+            order=order,
+            scheduled_at=timezone.now(),
+            status="in_progress",
+        )
+
+        blocked = self.client.patch(
+            f"/api/v1/eyecare/sessions/{session.pk}/",
+            {"status": "completed"},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(blocked.data["code"], "clinic_diagnosis_required")
+        session.refresh_from_db()
+        self.assertEqual(session.status, "in_progress")
+
+        order.clinic_diagnoses = [
+            {"code": "H25", "name": "Senile cataract", "type": "Primary"}
+        ]
+        order.save(update_fields=["clinic_diagnoses"])
+        completed = self.client.patch(
+            f"/api/v1/eyecare/sessions/{session.pk}/",
+            {"status": "completed"},
+            format="json",
+        )
+        self.assertEqual(completed.status_code, status.HTTP_200_OK, completed.data)
+        session.refresh_from_db()
+        self.assertEqual(session.status, "completed")
+
+    def test_session_completion_accepts_recorded_clinic_diagnosis(self):
+        order = EyeOrder.objects.create(
+            patient=self.patient,
+            ordered_by=self.user,
+            clinic_diagnoses=[
+                {"code": "H25", "name": "Senile cataract", "type": "Primary"}
+            ],
+        )
+        session = EyeSession.objects.create(
+            order=order,
+            scheduled_at=timezone.now(),
+            status="in_progress",
+        )
+
+        response = self.client.patch(
+            f"/api/v1/eyecare/sessions/{session.pk}/",
+            {"status": "completed"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        session.refresh_from_db()
+        self.assertEqual(session.status, "completed")
 
 
 class EyeOrderRBACTest(APITestCase):

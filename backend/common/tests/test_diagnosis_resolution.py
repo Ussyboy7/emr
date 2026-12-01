@@ -13,3 +13,6 @@ class DiagnosisResolutionTest(TestCase):
 
     def test_placeholder_returns_empty(self):
         self.assertEqual(parse_order_diagnosis_text("Nursing pool check-in — Physiotherapy"), [])
+
+    def test_awaiting_assessment_placeholder_returns_empty(self):
+        self.assertEqual(parse_order_diagnosis_text("Awaiting physiotherapy assessment"), [])

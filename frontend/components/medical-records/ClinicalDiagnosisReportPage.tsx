@@ -51,6 +51,9 @@ export function ClinicalDiagnosisReportPage({
   icon: Icon,
   iconClass,
   filterDescription,
+  subtitle,
+  tableDescription,
+  showUncodedSessions = false,
 }: {
   title: string;
   apiPath: string;
@@ -58,6 +61,9 @@ export function ClinicalDiagnosisReportPage({
   icon: React.ComponentType<{ className?: string }>;
   iconClass: string;
   filterDescription?: string;
+  subtitle?: string;
+  tableDescription?: string;
+  showUncodedSessions?: boolean;
 }) {
   const { ready, handleAuthError } = useMedicalRecordsPageAuth();
   const {
@@ -173,7 +179,7 @@ export function ClinicalDiagnosisReportPage({
               {title}
             </h1>
             <p className="text-muted-foreground mt-1">
-              Clinic-recorded ICD-10 diagnoses from completed sessions — {periodLabel}
+              {subtitle ?? "ICD-10 diagnoses from completed sessions"} — {periodLabel}
             </p>
           </div>
           <div className="flex items-center gap-2 print:hidden">
@@ -194,7 +200,7 @@ export function ClinicalDiagnosisReportPage({
             </CardTitle>
             <CardDescription>
               {filterDescription ??
-                "ICD-10 diagnoses recorded by the treating clinic on completed sessions."}
+                "ICD-10 diagnoses from completed physiotherapy / ophthalmology sessions."}
             </CardDescription>
           </CardHeader>
           <CardContent className="p-4">
@@ -283,8 +289,8 @@ export function ClinicalDiagnosisReportPage({
           <CardHeader>
             <CardTitle>ICD-10 clinical diagnoses</CardTitle>
             <CardDescription>
-              Multi-counts the clinic&apos;s own ICD-10 diagnoses per completed session. The referring doctor&apos;s
-              diagnosis is not counted.
+              {tableDescription ??
+                "Multi-count all ICD-10 diagnoses per completed session. Patient-wide historical fallback is not used."}
               {truncated ? " Showing codes truncated by Top N." : ""}
             </CardDescription>
           </CardHeader>
@@ -337,7 +343,7 @@ export function ClinicalDiagnosisReportPage({
                   itemName="diagnoses"
                   pageSizeOptions={[10, 20, 50, 100]}
                 />
-                {(summary.uncoded_sessions ?? 0) > 0 && (
+                {showUncodedSessions && (summary.uncoded_sessions ?? 0) > 0 && (
                   <p className="mt-3 text-xs text-muted-foreground">
                     {summary.uncoded_sessions} of {summary.total_sessions ?? 0} completed sessions in this
                     period have no clinic diagnosis recorded.

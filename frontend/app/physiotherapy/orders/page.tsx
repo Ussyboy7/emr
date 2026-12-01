@@ -323,6 +323,14 @@ export default function PhysiotherapyOrdersPage() {
     setIsDateFilterDialogOpen(false);
   };
 
+  const validateClinicDiagnosisForCompletion = () => {
+    if (clinicDiagnoses.length === 0) {
+      toast.error('Record at least one clinic diagnosis before completing the session.');
+      return false;
+    }
+    return true;
+  };
+
   const openEditSession = (session: PhysioSession, order?: PhysioOrder | null) => {
     setSessionForm(physioSessionFormFromSession(session));
     setClinicDiagnoses((order ?? selectedOrder)?.clinic_diagnoses ?? []);
@@ -408,6 +416,7 @@ export default function PhysiotherapyOrdersPage() {
 
   const handleEditSessionSaveAndEnd = async () => {
     if (!editingSession || !selectedOrder) return;
+    if (!validateClinicDiagnosisForCompletion()) return;
     setIsEditSaving(true);
     try {
       await physioService.updateSession(editingSession.id, physioSessionFormToUpdatePayload(sessionForm));
@@ -577,6 +586,10 @@ export default function PhysiotherapyOrdersPage() {
   };
 
   const handleEndTreatment = async (order: PhysioOrder) => {
+    if (!(order.clinic_diagnoses ?? []).length) {
+      toast.error('Record at least one clinic diagnosis in the session before ending treatment.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       // First, get sessions for this order and complete them
@@ -604,6 +617,7 @@ export default function PhysiotherapyOrdersPage() {
 
   const handleCompleteSessionFromDialog = async () => {
     if (!currentSession || !selectedOrder) return;
+    if (!validateClinicDiagnosisForCompletion()) return;
     setIsSubmitting(true);
     try {
       await physioService.updateOrder(selectedOrder.id, { clinic_diagnoses: clinicDiagnoses });
@@ -1525,7 +1539,10 @@ export default function PhysiotherapyOrdersPage() {
           </Dialog>
 
           {/* Complete Session Dialog */}
-          <Dialog open={isCompleteSessionDialogOpen} onOpenChange={setIsCompleteSessionDialogOpen}>
+          <Dialog
+            open={isCompleteSessionDialogOpen}
+            onOpenChange={setIsCompleteSessionDialogOpen}
+          >
             <DialogContent className={MODAL_SIZES.xl}>
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2">
@@ -1618,6 +1635,9 @@ export default function PhysiotherapyOrdersPage() {
                       Clinical Diagnosis
                     </h3>
                     <ClinicDiagnosisField diagnoses={clinicDiagnoses} onChange={setClinicDiagnoses} />
+                    <p className="text-xs text-muted-foreground">
+                      At least one ICD-10 diagnosis is required before completing the session.
+                    </p>
                   </div>
 
                   {/* Home Exercises */}
@@ -1761,6 +1781,9 @@ export default function PhysiotherapyOrdersPage() {
                     <h3 className="text-lg font-semibold text-orange-700 dark:text-orange-400 flex items-center gap-2"><Lightbulb className="h-5 w-5" /> E. Clinical Reasoning</h3>
                     <div className="space-y-2"><Label>Assessment Findings & Clinical Impression</Label><Textarea value={sessionForm.clinical_reasoning} onChange={(e) => setSessionForm({ ...sessionForm, clinical_reasoning: e.target.value })} rows={3} className="resize-none" /></div>
                     <ClinicDiagnosisField diagnoses={clinicDiagnoses} onChange={setClinicDiagnoses} />
+                    <p className="text-xs text-muted-foreground">
+                      At least one ICD-10 diagnosis is required before using Save &amp; End Session.
+                    </p>
                   </div>
                   <div className="space-y-3">
                     <h3 className="text-lg font-semibold text-red-700 dark:text-red-400 flex items-center gap-2"><ClipboardList className="h-5 w-5" /> F. Treatment Plan & Outcomes</h3>

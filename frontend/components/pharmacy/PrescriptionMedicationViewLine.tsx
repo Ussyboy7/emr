@@ -157,6 +157,7 @@ export function PrescriptionMedicationViewLine({ med }: PrescriptionMedicationVi
           {med.substitution && med.originalMedication ? (
             <p className="text-amber-700 dark:text-amber-400">
               Originally: {med.originalMedication}
+              {med.substitution_reason ? ` · ${med.substitution_reason}` : ""}
             </p>
           ) : null}
           {instructions ? (

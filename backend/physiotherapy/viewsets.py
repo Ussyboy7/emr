@@ -352,7 +352,6 @@ class PhysioOrderViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                     visit,
                     ordered_by=request.user,
                     referral_source="nursing",
-                    diagnosis="Nursing pool check-in — Physiotherapy",
                 )
                 if order is None:
                     return Response(
@@ -454,6 +453,16 @@ class PhysioSessionViewSet(CompletedSessionListMixin, FacilityScopedMixin, views
             session = PhysioSession.objects.select_for_update().select_related("order").get(
                 pk=self.get_object().pk
             )
+            if session.status != "completed":
+                from common.clinic_diagnoses import clinic_diagnosis_completion_error
+
+                error = clinic_diagnosis_completion_error(session.order)
+                if error:
+                    return Response(
+                        {"detail": error, "code": "clinic_diagnosis_required"},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
             now = timezone.now()
             if session.status != "completed":
                 if session.started_at is None:

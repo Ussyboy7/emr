@@ -124,6 +124,82 @@ class PharmacyDispenseApiTests(TestCase):
         self.receipt_line.refresh_from_db()
         self.assertEqual(self.receipt_line.quantity_remaining, Decimal("100"))
 
+    def test_retried_dispense_with_same_idempotency_key_creates_one_record(self):
+        payload = {
+            "item_id": self.item.pk,
+            "quantity": "2",
+            "coverage_quantity": "10",
+            "receipt_line_id": self.receipt_line.pk,
+        }
+        first = self.client.post(
+            self._dispense_url(), payload, format="json", HTTP_IDEMPOTENCY_KEY="dispense-retry-1"
+        )
+        second = self.client.post(
+            self._dispense_url(), payload, format="json", HTTP_IDEMPOTENCY_KEY="dispense-retry-1"
+        )
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.data["id"], first.data["id"])
+        self.assertEqual(self.prescription.dispenses.count(), 1)
+
+        self.receipt_line.refresh_from_db()
+        self.item.refresh_from_db()
+        self.assertEqual(self.receipt_line.quantity_remaining, Decimal("98"))
+        self.assertEqual(self.item.dispensed_quantity, Decimal("10"))
+
+    def test_dispense_rejects_already_fully_dispensed_line(self):
+        payload = {
+            "item_id": self.item.pk,
+            "quantity": "2",
+            "coverage_quantity": "10",
+            "receipt_line_id": self.receipt_line.pk,
+        }
+        first = self.client.post(self._dispense_url(), payload, format="json")
+        second = self.client.post(self._dispense_url(), payload, format="json")
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("already fully dispensed", second.data.get("error", ""))
+        self.assertEqual(self.prescription.dispenses.count(), 1)
+
+        self.receipt_line.refresh_from_db()
+        self.item.refresh_from_db()
+        self.assertEqual(self.receipt_line.quantity_remaining, Decimal("98"))
+        self.assertEqual(self.item.dispensed_quantity, Decimal("10"))
+
+    def test_dispense_rejects_more_than_the_remaining_quantity(self):
+        first = self.client.post(
+            self._dispense_url(),
+            {
+                "item_id": self.item.pk,
+                "quantity": "2",
+                "coverage_quantity": "6",
+                "receipt_line_id": self.receipt_line.pk,
+            },
+            format="json",
+        )
+        second = self.client.post(
+            self._dispense_url(),
+            {
+                "item_id": self.item.pk,
+                "quantity": "2",
+                "coverage_quantity": "5",
+                "receipt_line_id": self.receipt_line.pk,
+            },
+            format="json",
+        )
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("remaining 4", second.data.get("error", ""))
+        self.assertEqual(self.prescription.dispenses.count(), 1)
+
+        self.receipt_line.refresh_from_db()
+        self.item.refresh_from_db()
+        self.assertEqual(self.receipt_line.quantity_remaining, Decimal("98"))
+        self.assertEqual(self.item.dispensed_quantity, Decimal("6"))
+
     def test_dispense_rejects_zero_quantity(self):
         res = self.client.post(
             self._dispense_url(),
@@ -157,7 +233,24 @@ class PharmacyDispenseApiTests(TestCase):
         self.assertEqual(self.prescription.status, "pending")
         self.assertFalse(self.item.is_dispensed)
 
-    def test_pharmacist_can_complete_dispensing(self):
+    def test_pharmacist_cannot_complete_with_unfilled_active_lines(self):
+        res = self.client.post(
+            f"/api/v1/pharmacy/prescriptions/{self.prescription.pk}/complete_dispensing/",
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("10", str(res.data))
+        self.prescription.refresh_from_db()
+        self.item.refresh_from_db()
+        self.assertEqual(self.prescription.status, "pending")
+        self.assertFalse(self.item.is_dispensed)
+        self.assertEqual(self.item.dispensed_quantity, Decimal("0"))
+
+    def test_pharmacist_can_complete_when_all_active_lines_are_fully_recorded(self):
+        self.item.dispensed_quantity = Decimal("10")
+        self.item.save(update_fields=["dispensed_quantity"])
+
         res = self.client.post(
             f"/api/v1/pharmacy/prescriptions/{self.prescription.pk}/complete_dispensing/",
             format="json",
@@ -168,6 +261,10 @@ class PharmacyDispenseApiTests(TestCase):
         self.item.refresh_from_db()
         self.assertEqual(self.prescription.status, "dispensed")
         self.assertTrue(self.item.is_dispensed)
+        self.assertEqual(self.item.dispensed_quantity, Decimal("10"))
+        # Completion without opening the dispense modal must not invent a start
+        # timestamp; queue/dispensing KPIs should treat this as unmeasured.
+        self.assertIsNone(self.prescription.dispensing_started_at)
 
     def test_full_dispense_marks_item_and_prescription_dispensed(self):
         res = self.client.post(

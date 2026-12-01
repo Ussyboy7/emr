@@ -2,6 +2,7 @@
 Views for the Pharmacy app.
 """
 import logging
+import re
 from datetime import timedelta
 
 from rest_framework import viewsets, status
@@ -19,15 +20,16 @@ from django.db import transaction
 from django.db.models import (
     Q,
     F,
-    Avg,
-    DurationField,
-    ExpressionWrapper,
     Sum,
     Min,
+    Max,
+    Prefetch,
     Count,
+    Case,
     OuterRef,
     Subquery,
     Value,
+    When,
     DecimalField,
     DateField,
     IntegerField,
@@ -51,12 +53,15 @@ from .serializers import (
     PrescriptionSerializer,
     PrescriptionItemSerializer,
     DispenseSerializer,
+    DispenseHistoryLineSerializer,
+    DispenseHistoryPrescriptionLineSerializer,
     StockRequestSerializer,
     StockIssueSerializer,
     HodStockIssueSerializer,
 )
 from .inventory_history import build_stock_history
 from .pagination import FlexiblePageNumberPagination
+from .substitution_rules import substitution_form_conflict
 from audit.services import AuditService
 from audit.models import ActivityLog
 from organization.models import SystemConfig
@@ -74,6 +79,101 @@ class GenericMedicationViewSet(viewsets.ModelViewSet):
     search_fields = ['name', 'active_ingredient', 'category', 'strength', 'dosage_form', 'route']
     ordering_fields = ['name', 'created_at']
     ordering = ['name']
+
+    def get_queryset(self):
+        """Annotate dispensable stock, and rank related generics for substitution.
+
+        ``related_to_generic`` powers the Substitute Medication picker: without a
+        search it returns only generics sharing the molecule or therapeutic
+        category (so an NSAID request cannot open with an anthelmintic), and it
+        ranks same-molecule results first. The original generic is always
+        excluded. ``available_stock`` tells the picker which rows can actually
+        be dispensed.
+        """
+        dispensable = Q(quantity_remaining__gt=0) & (
+            Q(expiry_date__isnull=True) | Q(expiry_date__gte=timezone.localdate())
+        )
+        stocked = (
+            DispensaryReceiptLine.objects.filter(
+                dispensable, medication__generic=OuterRef('pk')
+            )
+            .values('medication__generic')
+            .annotate(total=Sum('quantity_remaining'))
+            .values('total')
+        )
+        stock_field = DecimalField(max_digits=12, decimal_places=2)
+        qs = GenericMedication.objects.annotate(
+            available_stock=Coalesce(
+                Subquery(stocked, output_field=stock_field),
+                Value(Decimal('0')),
+                output_field=stock_field,
+            ),
+            brand_count=Count('brands', distinct=True),
+        )
+
+        related_id = self.request.query_params.get('related_to_generic')
+        if related_id:
+            try:
+                origin = GenericMedication.objects.filter(pk=int(related_id)).first()
+            except (TypeError, ValueError):
+                origin = None
+            if origin:
+                # Match any ingredient in the origin, not the whole label: a
+                # "Diclofenac + Misoprostol" line relates to plain Diclofenac,
+                # and "Amoxicillin + Clavulanic Acid" to its slash variant.
+                ingredient_match = Q(pk=-1)
+                for part in re.split(r"[+/&,]|\band\b", origin.active_ingredient or origin.name or ''):
+                    part = part.strip()
+                    if len(part) < 4:
+                        continue
+                    ingredient_match |= Q(active_ingredient__icontains=part) | Q(
+                        name__icontains=part
+                    )
+                category_match = (
+                    Q(category__iexact=origin.category)
+                    if origin.category
+                    else Q(pk=-1)
+                )
+                qs = qs.annotate(
+                    relevance=Case(
+                        When(ingredient_match, then=Value(0)),
+                        When(category_match, then=Value(1)),
+                        default=Value(2),
+                        output_field=IntegerField(),
+                    )
+                ).exclude(pk=origin.pk)
+                if not (self.request.query_params.get('search') or '').strip():
+                    qs = qs.filter(ingredient_match | category_match)
+                self.ordering = ['relevance', 'name']
+        return qs
+
+    @extend_schema(
+        tags=["Pharmacy"],
+        summary="Available brands",
+        description="Brands of a generic with non-expired dispensary stock, highest stock first.",
+    )
+    @action(detail=True, methods=['get'], url_path='available-brands')
+    def available_brands(self, request, pk=None):
+        """One query for stocked brands (the picker used to fan out per brand)."""
+        generic = self.get_object()
+        rows = (
+            DispensaryReceiptLine.objects.filter(
+                medication__generic=generic,
+                quantity_remaining__gt=0,
+            )
+            .filter(Q(expiry_date__isnull=True) | Q(expiry_date__gte=timezone.localdate()))
+            .values('medication')
+            .annotate(available_stock=Sum('quantity_remaining'))
+        )
+        stock_by_medication = {row['medication']: row['available_stock'] for row in rows}
+        medications = list(
+            Medication.objects.filter(pk__in=stock_by_medication).select_related('generic')
+        )
+        data = MedicationSerializer(medications, many=True).data
+        for row in data:
+            row['available_stock'] = float(stock_by_medication.get(row['id'], 0))
+        data.sort(key=lambda row: row['available_stock'], reverse=True)
+        return Response(data)
 
     @extend_schema(tags=["Pharmacy"], summary="For prescription", description="Get generics suitable for prescription creation with available brands.")
     @action(detail=False, methods=['get'])
@@ -1595,6 +1695,28 @@ class PrescriptionViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         from pharmacy.dispense_lock import DispenseLockConflict, claim_dispense_lock, lock_is_active
 
         prescription = self.get_object()
+        item_id = request.data.get('item_id')
+        idempotency_key = (request.headers.get('Idempotency-Key') or '').strip()
+        if len(idempotency_key) > 64:
+            return Response(
+                {'error': 'Idempotency-Key must be 64 characters or fewer'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if idempotency_key:
+            # Return an already-committed retry before the lock check: the first
+            # request may have completed and advanced the prescription status.
+            existing = Dispense.objects.filter(idempotency_key=idempotency_key).first()
+            if existing is not None:
+                if (
+                    existing.prescription_id != prescription.id
+                    or (item_id is not None and str(existing.prescription_item_id) != str(item_id))
+                ):
+                    return Response(
+                        {'error': 'Idempotency-Key was already used for another dispense'},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                return Response(DispenseSerializer(existing).data)
+
         try:
             if not (
                 prescription.dispensing_by_id == request.user.pk
@@ -1606,7 +1728,6 @@ class PrescriptionViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"error": str(exc), "detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
-        item_id = request.data.get('item_id')
         coverage_quantity_raw = request.data.get('coverage_quantity', None)
         try:
             quantity = Decimal(str(request.data.get('quantity', 0)))
@@ -1635,10 +1756,45 @@ class PrescriptionViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         receipt_line = None
 
         try:
-            item = prescription.medications.get(id=item_id)
+            # Serialize per line so concurrent retries cannot both pass the
+            # remaining-quantity check.
+            item = prescription.medications.select_for_update().get(id=item_id)
+
+            if idempotency_key:
+                existing = Dispense.objects.filter(
+                    idempotency_key=idempotency_key
+                ).first()
+                if existing is not None:
+                    if (
+                        existing.prescription_id != prescription.id
+                        or existing.prescription_item_id != item.id
+                    ):
+                        return Response(
+                            {'error': 'Idempotency-Key was already used for another dispense'},
+                            status=status.HTTP_409_CONFLICT,
+                        )
+                    return Response(DispenseSerializer(existing).data)
+
             if getattr(item, 'superseded_at', None):
                 return Response(
                     {'error': 'This line is a prescribing record only (e.g. original combo before split). Dispense the replacement lines instead.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            remaining_quantity = item.quantity - item.dispensed_quantity
+            if item.is_dispensed or remaining_quantity <= 0:
+                return Response(
+                    {'error': 'This medication line is already fully dispensed.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if coverage_quantity > remaining_quantity:
+                return Response(
+                    {
+                        'error': (
+                            f'Dispense quantity exceeds the remaining {remaining_quantity} '
+                            f'{item.unit} for this medication line.'
+                        )
+                    },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             dispensed_medication = item.medication
@@ -1729,6 +1885,7 @@ class PrescriptionViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                 prescribed_unit_snapshot=item.unit or '',
                 dispense_context_snapshot=dispense_context,
                 dispensed_by=request.user,
+                idempotency_key=idempotency_key or None,
                 notes=request.data.get('notes', '')
             )
             
@@ -1773,145 +1930,161 @@ class PrescriptionViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
     @extend_schema(tags=["Pharmacy"], summary="Substitute item", description="Substitute medication in a prescription item.")
     @action(detail=True, methods=['post'], url_path='substitute-item')
     def substitute_item(self, request, pk=None):
-        """Substitute medication in a prescription item."""
+        """Substitute the brand on a prescription item (therapeutic substitution)."""
         prescription = self.get_object()
         item_id = request.data.get('item_id')
         new_medication_id = request.data.get('new_medication_id')
-        reason = request.data.get('reason', '')
-        notes = request.data.get('notes', '')
-
-        print(f"🔄 SUBSTITUTION DEBUG: Prescription {pk}, Item {item_id}, New Med {new_medication_id}")
-
-        # Debug: Show current prescription medications
-        print(f"📋 Current prescription medications:")
-        for med in prescription.medications.all():
-            if med.medication:
-                print(f"   - {med.medication.name} (ID: {med.id}, MedID: {med.medication.id})")
-            else:
-                print(f"   - {med.generic.name} (ID: {med.id}, GenericID: {med.generic.id})")
+        reason = (request.data.get('reason') or '').strip()
+        notes = (request.data.get('notes') or '').strip()
 
         try:
-            print(f"🔄 Starting substitution for prescription {prescription.id}, item {item_id}, new_med {new_medication_id}")
-
-            # Get the prescription item
-            try:
-                item = prescription.medications.get(id=item_id)
-                print(f"📋 Found prescription item {item.id}")
-            except PrescriptionItem.DoesNotExist:
-                print(f"❌ Prescription item {item_id} not found in prescription {prescription.id}")
-                return Response(
-                    {'error': f'Prescription item {item_id} not found'},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            if getattr(item, 'superseded_at', None):
-                return Response(
-                    {'error': 'This line is a prescribing record only and cannot be substituted.'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            old_medication = item.medication
-            if old_medication:
-                print(f"📋 Current medication: {old_medication.name} (ID: {old_medication.id})")
-            else:
-                print(f"📋 Current generic: {item.generic.name} (ID: {item.generic.id})")
-
-            # Get the new medication
-            try:
-                from pharmacy.models import Medication
-                new_medication = Medication.objects.get(id=new_medication_id)
-                print(f"💊 New medication found: {new_medication.name} (ID: {new_medication.id})")
-            except Medication.DoesNotExist:
-                print(f"❌ New medication {new_medication_id} not found")
-                return Response(
-                    {'error': f'Medication {new_medication_id} not found'},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            # Update the prescription item
-            old_med_name = old_medication.name if old_medication else item.generic.name
-            print(f"🔄 Updating item.medication from {old_med_name} to {new_medication.name}")
-            item.medication = new_medication
-            item.save()
-            print(f"✅ Item updated and saved")
-
-            # Verify the change persisted
-            item.refresh_from_db()
-            print(f"🔍 After refresh: medication is {item.medication.name} (ID: {item.medication.id})")
-
-            # Double-check by re-querying
-            recheck_item = prescription.medications.get(id=item_id)
-            if recheck_item.medication:
-                print(f"🔄 Double-check: medication is {recheck_item.medication.name} (ID: {recheck_item.medication.id})")
-            else:
-                print(f"🔄 Double-check: generic is {recheck_item.generic.name} (ID: {recheck_item.generic.id})")
-
-            # Log audit
-            try:
-                AuditService.log_prescription_action(
-                    user=self.request.user,
-                    prescription=prescription,
-                    action='substitute_item',
-                    old_values={'medication': old_medication.name if old_medication else item.generic.name, 'medication_id': old_medication.id if old_medication else item.generic.id},
-                    new_values={'medication': new_medication.name, 'medication_id': new_medication.id},
-                    metadata={'reason': reason, 'notes': notes},
-                    request=self.request,
-                )
-                print("✅ Audit log created")
-            except Exception as audit_error:
-                print(f"⚠️ Audit logging failed: {audit_error}")
-
-            # Refresh prescription from database to get updated medications
-            prescription.refresh_from_db()
-            print(f"🔄 After prescription refresh: medications count = {prescription.medications.count()}")
-            print(f"📋 After refresh medications:")
-            for med in prescription.medications.all():
-                if med.medication:
-                    print(f"   - {med.medication.name} (ID: {med.id}, MedID: {med.medication.id})")
-                else:
-                    print(f"   - {med.generic.name} (ID: {med.id}, GenericID: {med.generic.id})")
-
-            # Return updated prescription
-            serializer = self.get_serializer(prescription)
-            response_data = serializer.data
-            print(f"📤 Response contains {len(response_data.get('medications', []))} medications")
-            for med in response_data.get('medications', []):
-                med_name = med.get('medication_name', med.get('name', 'Unknown'))
-                med_id = med.get('id', 'Unknown')
-                print(f"   - {med_name} (ID: {med_id})")
-
-            return Response(response_data)
-
-        except Exception as e:
-            print(f"❌ Substitution failed: {e}")
+            item = prescription.medications.select_related('generic', 'medication').get(
+                id=item_id
+            )
+        except PrescriptionItem.DoesNotExist:
             return Response(
-                {'error': f'Substitution failed: {str(e)}'},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {'error': f'Prescription item {item_id} not found'},
+                status=status.HTTP_404_NOT_FOUND,
             )
 
-    @extend_schema(tags=["Pharmacy"], summary="Complete dispensing", description="Manually mark a prescription as fully dispensed/completed.")
+        if getattr(item, 'superseded_at', None):
+            return Response(
+                {'error': 'This line is a prescribing record only and cannot be substituted.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            new_medication = Medication.objects.select_related('generic').get(
+                id=new_medication_id
+            )
+        except Medication.DoesNotExist:
+            return Response(
+                {'error': f'Medication {new_medication_id} not found'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        conflict = substitution_form_conflict(
+            prescribed_unit=item.unit,
+            prescribed_form=item.dosage_form
+            or (item.generic.dosage_form if item.generic_id else ''),
+            replacement_unit=new_medication.unit,
+            replacement_form=new_medication.form
+            or (
+                new_medication.generic.dosage_form
+                if new_medication.generic_id
+                else ''
+            ),
+        )
+        if conflict:
+            return Response({'error': conflict}, status=status.HTTP_400_BAD_REQUEST)
+
+        old_medication = item.medication
+        old_name = old_medication.name if old_medication else item.generic.name
+        old_generic_name = item.generic.name if item.generic_id else ''
+
+        item.medication = new_medication
+        item.substituted_from_name = old_name[:200]
+        item.substituted_from_generic = old_generic_name[:200]
+        item.substitution_reason = reason[:50]
+        item.substitution_notes = notes
+        item.substituted_at = timezone.now()
+        item.substituted_by = request.user if request.user.is_authenticated else None
+        item.save(
+            update_fields=[
+                'medication',
+                'substituted_from_name',
+                'substituted_from_generic',
+                'substitution_reason',
+                'substitution_notes',
+                'substituted_at',
+                'substituted_by',
+            ]
+        )
+
+        try:
+            # ``log_prescription_action`` has no old/new value arguments; use
+            # log_activity so the reason and notes are actually recorded.
+            AuditService.log_activity(
+                user=request.user,
+                action='substitute_item',
+                object_type='prescription',
+                object_id=str(prescription.pk),
+                module='pharmacy',
+                object_repr=f'Prescription {prescription.prescription_id}',
+                description=(
+                    f'Substituted {old_name} with {new_medication.name}'
+                    + (f' ({reason})' if reason else '')
+                ),
+                old_values={
+                    'medication': old_name,
+                    'medication_id': old_medication.id if old_medication else item.generic_id,
+                },
+                new_values={
+                    'medication': new_medication.name,
+                    'medication_id': new_medication.id,
+                },
+                metadata={'reason': reason, 'notes': notes},
+                request=request,
+            )
+        except Exception:
+            logger.exception(
+                'Audit logging failed for prescription %s substitution', prescription.pk
+            )
+
+        prescription.refresh_from_db()
+        return Response(self.get_serializer(prescription).data)
+
+    @extend_schema(tags=["Pharmacy"], summary="Complete dispensing", description="Mark a prescription complete only after every active line has its prescribed dispensed quantity recorded.")
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def complete_dispensing(self, request, pk=None):
-        """Manually mark a prescription as fully dispensed/completed."""
+        """Complete only if every active prescription item is fully dispensed."""
         ensure_capability(
             request.user,
             "pharmacy_dispense",
             "Only authorised pharmacy staff can dispense prescriptions.",
         )
         prescription = self.get_object()
+        # Use the same prescription-then-item lock order as dispensing, and
+        # base completion on recorded quantity rather than the is_dispensed flag.
+        prescription = Prescription.objects.select_for_update().get(pk=prescription.pk)
+        active_items = list(
+            prescription.medications.select_for_update()
+            .filter(superseded_at__isnull=True)
+            .order_by('id')
+        )
+        unfilled_items = [
+            item for item in active_items if item.dispensed_quantity < item.quantity
+        ]
+        if unfilled_items:
+            return Response(
+                {
+                    'error': 'Cannot complete prescription until every active medication line is fully dispensed.',
+                    'unfilled_items': [
+                        {
+                            'item_id': item.id,
+                            'medication': item.medication.name if item.medication_id else item.generic.name,
+                            'prescribed_quantity': item.quantity,
+                            'dispensed_quantity': item.dispensed_quantity,
+                            'unit': item.unit,
+                        }
+                        for item in unfilled_items
+                    ],
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
-        # Mark all active (non-superseded) items as dispensed
-        for item in prescription.medications.all():
-            if getattr(item, 'superseded_at', None):
-                continue
+        # Every active item has the required recorded quantity; synchronize its
+        # convenience flag, then complete the prescription.
+        for item in active_items:
             if not item.is_dispensed:
                 item.is_dispensed = True
                 item.save(update_fields=['is_dispensed'])
 
-        # Update prescription status
         prescription.status = 'dispensed'
-        if not prescription.dispensing_started_at:
-            prescription.dispensing_started_at = timezone.now()
+        # Do not fabricate a dispensing start at completion. It is recorded when
+        # the pharmacist claims the dispense lock; a manual completion without
+        # that claim has no measurable queue/dispensing split.
         if not prescription.dispensed_at:
             prescription.dispensed_at = timezone.now()
         prescription.save(update_fields=['status', 'dispensing_started_at', 'dispensed_at'])
@@ -2008,7 +2181,9 @@ class DispenseViewSet(FacilityScopedMixin, viewsets.ReadOnlyModelViewSet):
         return self.scope_queryset(
             Dispense.objects.all().select_related(
                 'prescription', 'medication', 'dispensed_by', 'inventory_item',
-                'prescription_item', 'prescription_item__generic', 'prescription_item__medication'
+                'prescription_item', 'prescription_item__generic',
+                'prescription_item__medication', 'prescription__patient',
+                'prescription__doctor', 'prescription__location_clinic',
             )
         )
 
@@ -2021,6 +2196,108 @@ class DispenseViewSet(FacilityScopedMixin, viewsets.ReadOnlyModelViewSet):
             qs = self._apply_history_filters(self.request, qs)
         return qs
 
+    def _serialize_history_group(self, prescription, rows, last_dispensed_at):
+        from common.order_location import location_clinic_name, order_location_clinic_name
+
+        patient = prescription.patient
+        prescription_lines = getattr(prescription, 'history_prescription_lines', [])
+        latest = rows[-1]
+        patient_details = {
+            'id': patient.id,
+            'name': patient.get_full_name(),
+            'patient_id': patient.patient_id,
+            'age': patient.age,
+            'gender': patient.gender,
+            'photo': patient.photo.url if patient.photo else None,
+        }
+        return {
+            'id': prescription.id,
+            'prescription': prescription.id,
+            'prescription_id': prescription.prescription_id,
+            'patient_name': patient.get_full_name(),
+            'patient_details': patient_details,
+            'doctor_name': prescription.doctor.get_full_name() if prescription.doctor else '',
+            'dispensed_by_name': (
+                latest.dispensed_by.get_full_name() if latest.dispensed_by else ''
+            ),
+            'dispensing_started_at': prescription.dispensing_started_at,
+            'first_dispensed_at': rows[0].dispensed_at,
+            'dispensed_at': last_dispensed_at,
+            'location_clinic_name': (
+                location_clinic_name(latest) or order_location_clinic_name(prescription)
+            ),
+            'status': prescription.get_status_display(),
+            'substitutions': sum(
+                1 for row in rows if row.dispense_context_snapshot == 'substituted'
+            ),
+            'medications': DispenseHistoryLineSerializer(rows, many=True).data,
+            'prescription_lines': DispenseHistoryPrescriptionLineSerializer(
+                prescription_lines, many=True
+            ).data,
+        }
+
+    def _grouped_history_response(self, qs, request):
+        """One row per prescription, with all of its dispensed medication lines."""
+        grouped = (
+            qs.values('prescription_id')
+            .annotate(last_dispensed_at=Max('dispensed_at'))
+            .order_by('-last_dispensed_at', '-prescription_id')
+        )
+        page = self.paginate_queryset(grouped)
+        if page is None:
+            return self.get_paginated_response([])
+
+        prescription_ids = [row['prescription_id'] for row in page]
+        rows_by_prescription = {prescription_id: [] for prescription_id in prescription_ids}
+        prescription_lines = (
+            PrescriptionItem.objects.select_related('medication', 'generic')
+            .prefetch_related(
+                Prefetch(
+                    'dispenses',
+                    queryset=Dispense.objects.select_related('medication').order_by(
+                        'dispensed_at', 'id'
+                    ),
+                    to_attr='history_dispenses',
+                )
+            )
+            .order_by('id')
+        )
+        rows = (
+            qs.filter(prescription_id__in=prescription_ids)
+            .select_related('prescription__patient', 'prescription__doctor', 'prescription__location_clinic')
+            .prefetch_related(
+                Prefetch(
+                    'prescription__medications',
+                    queryset=prescription_lines,
+                    to_attr='history_prescription_lines',
+                )
+            )
+            .order_by('dispensed_at', 'id')
+        )
+        for row in rows:
+            rows_by_prescription[row.prescription_id].append(row)
+
+        results = []
+        for group in page:
+            prescription_id = group['prescription_id']
+            group_rows = rows_by_prescription[prescription_id]
+            if not group_rows:
+                continue
+            results.append(
+                self._serialize_history_group(
+                    group_rows[0].prescription,
+                    group_rows,
+                    group['last_dispensed_at'],
+                )
+            )
+        return self.get_paginated_response(results)
+
+    def list(self, request, *args, **kwargs):
+        if (request.query_params.get('group_by') or '').lower() == 'prescription':
+            qs = self.filter_queryset(self.get_queryset())
+            return self._grouped_history_response(qs, request)
+        return super().list(request, *args, **kwargs)
+
     @extend_schema(tags=["Pharmacy"], summary="Summary stats", description="Dispense KPIs for the same filter set as the history list (not limited to one page).")
     @action(detail=False, methods=['get'], url_path='summary-stats')
     def summary_stats(self, request):
@@ -2030,26 +2307,35 @@ class DispenseViewSet(FacilityScopedMixin, viewsets.ReadOnlyModelViewSet):
         """
         qs = self._apply_history_filters(request, self._base_dispense_qs())
         today = timezone.localdate()
-        total = qs.count()
-        today_count = qs.filter(dispensed_at__date=today).count()
-        substitutions = qs.filter(dispense_context_snapshot='substituted').count()
-
-        wait_qs = qs.filter(prescription__dispensing_started_at__isnull=False)
-        agg = (
-            wait_qs.annotate(
-                _wait=ExpressionWrapper(
-                    F('dispensed_at') - F('prescription__dispensing_started_at'),
-                    output_field=DurationField(),
-                )
-            ).aggregate(avg_wait=Avg('_wait'))
+        total = qs.values('prescription_id').distinct().count()
+        today_count = (
+            qs.filter(dispensed_at__date=today)
+            .values('prescription_id')
+            .distinct()
+            .count()
         )
-        avg_td = agg.get('avg_wait')
-        avg_minutes = 0
-        if avg_td is not None:
-            try:
-                avg_minutes = max(0, int(avg_td.total_seconds() // 60))
-            except Exception:
-                avg_minutes = 0
+        substitutions = (
+            qs.filter(dispense_context_snapshot='substituted')
+            .values('prescription_id')
+            .distinct()
+            .count()
+        )
+
+        # Processing time is per prescription: start of dispensing to the last
+        # medication line. Counting each line would weight multi-drug scripts
+        # more heavily than single-drug ones.
+        wait_rows = (
+            qs.filter(prescription__dispensing_started_at__isnull=False)
+            .values('prescription_id', 'prescription__dispensing_started_at')
+            .annotate(last_dispensed_at=Max('dispensed_at'))
+        )
+        wait_seconds = []
+        for row in wait_rows:
+            elapsed = row['last_dispensed_at'] - row['prescription__dispensing_started_at']
+            wait_seconds.append(max(0, elapsed.total_seconds()))
+        avg_minutes = (
+            int((sum(wait_seconds) / len(wait_seconds)) // 60) if wait_seconds else 0
+        )
 
         return Response(
             {

@@ -29,11 +29,13 @@ export function useSessionGuard(enabled: boolean) {
   const lastActivityRef = useRef(Date.now());
   const idleWarnedRef = useRef(false);
   const refreshWarnedRef = useRef(false);
+  const redirectStartedRef = useRef(false);
 
   const recordActivity = useCallback(() => {
     lastActivityRef.current = Date.now();
     idleWarnedRef.current = false;
     refreshWarnedRef.current = false;
+    redirectStartedRef.current = false;
   }, []);
 
   const staySignedIn = useCallback(() => {
@@ -71,6 +73,8 @@ export function useSessionGuard(enabled: boolean) {
       const idleRemaining = idleTimeoutMs - idleMs;
 
       if (idleRemaining <= 0) {
+        if (redirectStartedRef.current) return;
+        redirectStartedRef.current = true;
         redirectToLogin("idle_timeout");
         return;
       }
@@ -93,6 +97,8 @@ export function useSessionGuard(enabled: boolean) {
 
       const refreshRemaining = refreshExpiresAt - now;
       if (refreshRemaining <= 0) {
+        if (redirectStartedRef.current) return;
+        redirectStartedRef.current = true;
         redirectToLogin("session_expired");
         return;
       }

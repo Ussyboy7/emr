@@ -90,7 +90,7 @@ class PhysioClinicDiagnosisTests(APITestCase):
         order.refresh_from_db()
         self.assertEqual(order.clinic_diagnoses, [])
 
-    def test_report_ignores_the_referring_doctor_diagnosis(self):
+    def test_report_uses_order_diagnosis_text(self):
         order = self._order(
             clinic_diagnoses=[{"code": "M17", "name": "Osteoarthritis of knee", "type": "Primary"}]
         )
@@ -98,34 +98,29 @@ class PhysioClinicDiagnosisTests(APITestCase):
 
         report = build_physio_clinical_diagnosis_report(PERIOD_START, PERIOD_END)
 
-        self.assertEqual([row["code"] for row in report["data"]], ["M17"])
-        self.assertEqual(report["summary"]["uncoded_sessions"], 0)
+        # The restored report counts the order/consultation text, not the
+        # clinic-only picker value.
+        self.assertEqual([row["code"] for row in report["data"]], ["I10"])
 
     def test_report_counts_once_per_completed_session(self):
-        order = self._order(
-            clinic_diagnoses=[{"code": "M17", "name": "Osteoarthritis of knee", "type": "Primary"}]
-        )
+        order = self._order(diagnosis="[Primary] M17 - Osteoarthritis of knee")
         self._session(order, number=1, completed_at=_completed_at(3, 5))
         self._session(order, number=2, completed_at=_completed_at(3, 6))
 
         report = build_physio_clinical_diagnosis_report(PERIOD_START, PERIOD_END)
 
+        self.assertEqual(report["data"][0]["code"], "M17")
         self.assertEqual(report["data"][0]["count"], 2)
         self.assertEqual(report["summary"]["total_sessions"], 2)
 
-    def test_report_counts_sessions_without_a_clinic_diagnosis_separately(self):
-        coded = self._order(
-            clinic_diagnoses=[{"code": "M17", "name": "Osteoarthritis of knee", "type": "Primary"}]
-        )
-        self._session(coded, completed_at=_completed_at(3, 5))
-        uncoded = self._order()
-        self._session(uncoded, completed_at=_completed_at(3, 6))
+    def test_report_uses_order_diagnosis_without_clinic_diagnoses(self):
+        order = self._order()
+        self._session(order, completed_at=_completed_at(3, 5))
 
         report = build_physio_clinical_diagnosis_report(PERIOD_START, PERIOD_END)
 
-        self.assertEqual([row["code"] for row in report["data"]], ["M17"])
-        self.assertEqual(report["summary"]["total_sessions"], 2)
-        self.assertEqual(report["summary"]["uncoded_sessions"], 1)
+        self.assertEqual([row["code"] for row in report["data"]], ["I10"])
+        self.assertEqual(report["summary"]["total_sessions"], 1)
 
     def test_session_list_and_report_pdf_carry_the_clinic_diagnosis(self):
         order = self._order(

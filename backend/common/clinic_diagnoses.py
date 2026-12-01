@@ -102,6 +102,13 @@ def clinic_diagnoses_rows(value: Any) -> list[dict]:
     return out
 
 
+def clinic_diagnosis_completion_error(order: Any) -> str | None:
+    """Completion requires at least one clinic-picker diagnosis."""
+    if clinic_diagnoses_rows(getattr(order, "clinic_diagnoses", None)):
+        return None
+    return "Record at least one clinic diagnosis before completing this session."
+
+
 class ClinicDiagnosesValidationMixin:
     """Serializer mixin: validate ``clinic_diagnoses`` on write."""
 

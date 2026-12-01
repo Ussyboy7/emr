@@ -563,6 +563,22 @@ class PrescriptionItem(models.Model):
     superseded_at = models.DateTimeField(null=True, blank=True)
     superseded_split_into_ids = models.JSONField(default=list, blank=True)
 
+    # Substitution provenance. Persisted so the line can still show what was
+    # replaced (and why) after a reload; the audit log alone is not visible to
+    # the pharmacist reviewing the queue.
+    substituted_from_name = models.CharField(max_length=200, blank=True, default="")
+    substituted_from_generic = models.CharField(max_length=200, blank=True, default="")
+    substitution_reason = models.CharField(max_length=50, blank=True, default="")
+    substitution_notes = models.TextField(blank=True, default="")
+    substituted_at = models.DateTimeField(null=True, blank=True)
+    substituted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="pharmacy_substitutions",
+    )
+
     class Meta:
         db_table = "prescription_items"
         ordering = ["id"]
@@ -693,6 +709,10 @@ class Dispense(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         related_name="dispensed_medications",
+    )
+    # Client retry token. A retried POST must not create a second dispense row.
+    idempotency_key = models.CharField(
+        max_length=64, null=True, blank=True, unique=True
     )
     dispensed_at = models.DateTimeField(auto_now_add=True)
     notes = models.TextField(blank=True)

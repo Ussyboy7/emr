@@ -110,14 +110,16 @@ type RoleLite = {
  * users out with the "Access not configured" screen, so flagging it
  * prominently here makes the misconfiguration obvious.
  */
-export function PermissionsCatalogTab({
-  refreshKey = 0,
-  onStatsChange,
-}: {
+type PermissionsCatalogTabProps = {
   refreshKey?: number;
   /** The page shell renders the summary cards above the tabs; this hands it the counts. */
   onStatsChange?: (stats: CatalogPageStats) => void;
-} = {}) {
+};
+
+export function PermissionsCatalogTab({
+  refreshKey = 0,
+  onStatsChange,
+}: PermissionsCatalogTabProps) {
   const [roles, setRoles] = useState<RoleLite[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

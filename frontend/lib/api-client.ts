@@ -59,6 +59,23 @@ export const getBaseUrl = (): string => {
 const isBrowser = () => typeof window !== "undefined";
 
 let loginRedirectInFlight = false;
+const LOGIN_REDIRECT_STARTED_KEY = "emr_login_redirect_started";
+
+const hasStartedLoginRedirect = (): boolean => {
+  try {
+    return Boolean(sessionStorage.getItem(LOGIN_REDIRECT_STARTED_KEY));
+  } catch {
+    return false;
+  }
+};
+
+export const clearLoginRedirectState = () => {
+  try {
+    sessionStorage.removeItem(LOGIN_REDIRECT_STARTED_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
 
 const peekAuthFailureCode = async (response: Response): Promise<string | null> => {
   try {
@@ -79,12 +96,15 @@ export const redirectToLogin = (reason?: string) => {
   const path = window.location.pathname;
   if (path === "/login" || path === "/") return;
   if (loginRedirectInFlight) return;
+  if (hasStartedLoginRedirect()) return;
+
   loginRedirectInFlight = true;
 
   try {
+    sessionStorage.setItem(LOGIN_REDIRECT_STARTED_KEY, `${Date.now()}`);
     sessionStorage.setItem("redirect_after_login", path);
   } catch {
-    // ignore
+    // ignore storage errors
   }
 
   clearTokens();
@@ -311,6 +331,7 @@ export const storeTokens = (
   if (!isBrowser()) return;
   migrateLegacyStorageKeysIfNeeded();
   const persist = options?.persist ?? shouldPersistAuthSession();
+  clearLoginRedirectState();
   const tokenStorage = persist ? getLocalStorageSafe() : getSessionStorageSafe();
   removeStorageValueEverywhere(ACCESS_TOKEN_KEY);
   removeStorageValueEverywhere(REFRESH_TOKEN_KEY);

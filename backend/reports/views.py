@@ -50,6 +50,12 @@ def _search_term(request):
     return value or None
 
 
+def _audit_filter(request, name: str):
+    """Read a source-audit filter, treating blank and 'all' as no filter."""
+    value = (request.query_params.get(name) or "").strip().lower()
+    return value if value and value != "all" else None
+
+
 def _pagination_params(request):
     """Return (page, page_size) or (None, None) when export requested."""
     if request.query_params.get("export") in ("csv", "pdf"):
@@ -344,6 +350,49 @@ class PharmacyPerformanceReportView(views.APIView):
             stats,
             filename_prefix="pharmacy_performance",
             title="Pharmacy Performance",
+        )
+
+
+@document_api_view(tag="Reports", summary="Pharmacy waiting time report")
+class PharmacyWaitingTimeReportView(views.APIView):
+    """Pharmacy turnaround and queue-wait KPIs from prescription timestamps.
+
+    Total wait is ``prescribed_at -> dispensed_at``. Queue wait and active
+    dispensing time use ``dispensing_started_at`` when it was recorded.
+    """
+
+    def get(self, request):
+        from pharmacy.waiting_time import (
+            DEFAULT_TARGET_MINUTES,
+            build_pharmacy_waiting_time_report,
+        )
+
+        period_start, period_end = _period_bounds_from_request(
+            request, default_to_current_year=True
+        )
+        group_by = (request.query_params.get("group_by") or "month").strip().lower()
+        if group_by not in ("day", "week", "month"):
+            group_by = "month"
+
+        try:
+            target_minutes = int(
+                request.query_params.get("target_minutes") or DEFAULT_TARGET_MINUTES
+            )
+        except (TypeError, ValueError):
+            target_minutes = DEFAULT_TARGET_MINUTES
+
+        report = build_pharmacy_waiting_time_report(
+            start_date=period_start,
+            end_date=period_end,
+            org_facility_id=_org_clinic_scope(request),
+            group_by=group_by,
+            target_minutes=target_minutes,
+        )
+        return respond_with_export(
+            request,
+            report,
+            filename_prefix="pharmacy_waiting_time",
+            title="Pharmacy Waiting Time",
         )
 
 
@@ -943,7 +992,7 @@ class ObservationAdmissionsReportView(views.APIView):
 
 @document_api_view(tag="Reports", summary="Physio clinical diagnosis report")
 class PhysioClinicalDiagnosisReportView(views.APIView):
-    """Physiotherapy clinical diagnosis — ICD-10 codes recorded by the physiotherapy clinic."""
+    """Physiotherapy clinical diagnosis — ICD-10 code frequency from completed sessions."""
 
     def get(self, request):
         from reports.physio_clinical_diagnosis import build_physio_clinical_diagnosis_report
@@ -971,13 +1020,13 @@ class PhysioClinicalDiagnosisReportView(views.APIView):
             request,
             report,
             filename_prefix="physio_clinical_diagnosis",
-            title="Physiotherapy Clinical Diagnosis",
+            title="Physiotherapy Clinical Diagnosis (Legacy)",
         )
 
 
 @document_api_view(tag="Reports", summary="Eye clinical diagnosis report")
 class EyeClinicalDiagnosisReportView(views.APIView):
-    """Ophthalmology clinical diagnosis — ICD-10 codes recorded by the eye clinic."""
+    """Ophthalmology clinical diagnosis — ICD-10 code frequency from completed sessions."""
 
     def get(self, request):
         from reports.eye_clinical_diagnosis import build_eye_clinical_diagnosis_report
@@ -1005,7 +1054,143 @@ class EyeClinicalDiagnosisReportView(views.APIView):
             request,
             report,
             filename_prefix="eye_clinical_diagnosis",
-            title="Ophthalmology Clinical Diagnosis",
+            title="Ophthalmology Clinical Diagnosis (Legacy)",
+        )
+
+
+@document_api_view(tag="Reports", summary="Eye diagnosis source audit")
+class EyeDiagnosisSourceAuditView(views.APIView):
+    """Read-only audit of eye order and session diagnosis text."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from reports.diagnosis_source_audit import build_eye_diagnosis_source_audit
+
+        period_start, period_end = _period_bounds_from_request(request)
+        page, page_size = _pagination_params(request)
+        if request.query_params.get("export") not in ("csv", "pdf"):
+            page = page or 1
+            page_size = min(max(page_size or 50, 1), 200)
+        report = build_eye_diagnosis_source_audit(
+            period_start,
+            period_end,
+            org_facility_id=_org_clinic_scope(request),
+            source_filter=_audit_filter(request, "source"),
+            status_filter=_audit_filter(request, "status"),
+            search=_search_term(request),
+            page=page,
+            page_size=page_size,
+        )
+        return respond_with_export(
+            request,
+            report,
+            filename_prefix="eye_diagnosis_source_audit",
+            title="Eye Diagnosis Source Audit",
+        )
+
+
+@document_api_view(tag="Reports", summary="Physio diagnosis source audit")
+class PhysioDiagnosisSourceAuditView(views.APIView):
+    """Read-only audit of physiotherapy order and session diagnosis text."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from reports.diagnosis_source_audit import build_physio_diagnosis_source_audit
+
+        period_start, period_end = _period_bounds_from_request(request)
+        page, page_size = _pagination_params(request)
+        if request.query_params.get("export") not in ("csv", "pdf"):
+            page = page or 1
+            page_size = min(max(page_size or 50, 1), 200)
+        report = build_physio_diagnosis_source_audit(
+            period_start,
+            period_end,
+            org_facility_id=_org_clinic_scope(request),
+            source_filter=_audit_filter(request, "source"),
+            status_filter=_audit_filter(request, "status"),
+            search=_search_term(request),
+            page=page,
+            page_size=page_size,
+        )
+        return respond_with_export(
+            request,
+            report,
+            filename_prefix="physio_diagnosis_source_audit",
+            title="Physiotherapy Diagnosis Source Audit",
+        )
+
+
+@document_api_view(tag="Reports", summary="Eye clinic-coded diagnosis report")
+class EyeClinicCodedDiagnosisReportView(views.APIView):
+    """Ophthalmology diagnosis report from the eye clinic ICD-10 picker only."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from reports.clinic_coded_diagnosis import build_eye_clinic_coded_diagnosis_report
+
+        period_start, period_end = _period_bounds_from_request(request)
+        page, page_size = _pagination_params(request)
+        limit_param = request.query_params.get("limit")
+        if limit_param is None or str(limit_param).strip().lower() in ("all", ""):
+            limit = None
+        else:
+            try:
+                limit = int(limit_param)
+            except (TypeError, ValueError):
+                limit = 20
+        report = build_eye_clinic_coded_diagnosis_report(
+            period_start,
+            period_end,
+            limit=limit,
+            page=page,
+            page_size=page_size,
+            org_facility_id=_org_clinic_scope(request),
+            search=_search_term(request),
+        )
+        return respond_with_export(
+            request,
+            report,
+            filename_prefix="eye_clinic_coded_diagnosis",
+            title="Eye Clinic-Coded Diagnosis",
+        )
+
+
+@document_api_view(tag="Reports", summary="Physio clinic-coded diagnosis report")
+class PhysioClinicCodedDiagnosisReportView(views.APIView):
+    """Physiotherapy diagnosis report from the physio clinic ICD-10 picker only."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from reports.clinic_coded_diagnosis import build_physio_clinic_coded_diagnosis_report
+
+        period_start, period_end = _period_bounds_from_request(request)
+        page, page_size = _pagination_params(request)
+        limit_param = request.query_params.get("limit")
+        if limit_param is None or str(limit_param).strip().lower() in ("all", ""):
+            limit = None
+        else:
+            try:
+                limit = int(limit_param)
+            except (TypeError, ValueError):
+                limit = 20
+        report = build_physio_clinic_coded_diagnosis_report(
+            period_start,
+            period_end,
+            limit=limit,
+            page=page,
+            page_size=page_size,
+            org_facility_id=_org_clinic_scope(request),
+            search=_search_term(request),
+        )
+        return respond_with_export(
+            request,
+            report,
+            filename_prefix="physio_clinic_coded_diagnosis",
+            title="Physiotherapy Clinic-Coded Diagnosis",
         )
 
 

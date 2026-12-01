@@ -252,6 +252,12 @@ export function DispenseMedicationLineCard({
               {sigLine}
               {comboLine ? ` · ${comboLine}` : ""}
             </p>
+            {med.substitution && med.originalMedication ? (
+              <p className="text-[10px] text-amber-700 dark:text-amber-400 truncate">
+                Substituted from {med.originalMedication}
+                {med.substitution_reason ? ` · ${med.substitution_reason}` : ""}
+              </p>
+            ) : null}
           </div>
 
           {/* Rx / stock — horizontal metrics */}
@@ -419,7 +425,10 @@ export function DispenseMedicationLineCard({
             </p>
           )}
           {med.originalMedication && (
-            <p className="text-amber-600 dark:text-amber-400">Substituted from {med.originalMedication}</p>
+            <p className="text-amber-600 dark:text-amber-400">
+              Substituted from {med.originalMedication}
+              {med.substitution_reason ? ` · ${med.substitution_reason}` : ""}
+            </p>
           )}
 
           {showDispenseFields && needsExpandedQty && (

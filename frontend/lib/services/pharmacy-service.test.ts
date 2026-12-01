@@ -126,5 +126,14 @@ describe('pharmacyService', () => {
         expect.objectContaining({ method: 'POST' }),
       );
     });
+
+    it('sends an idempotency key so request retries are deduplicated', async () => {
+      mockApiFetch.mockResolvedValue({ id: 1, quantity: 10 });
+
+      await pharmacyService.dispense(5, 10, 10);
+
+      const options = mockApiFetch.mock.calls[0][1] as { headers?: Record<string, string> };
+      expect(options.headers?.['Idempotency-Key']).toBeTruthy();
+    });
   });
 });

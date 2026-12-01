@@ -31,6 +31,9 @@ export interface MedicationItem {
   generic_name?: string; // Generic medication name
   substitution?: boolean; // Whether this is a substituted medication
   originalMedication?: string; // Original medication name if substituted
+  substitution_reason?: string;
+  substitution_notes?: string;
+  substituted_at?: string;
   can_split_combo?: boolean;
   combo_components?: string[];
   /** Kept as read-only record after combo split */
@@ -91,6 +94,11 @@ export interface SubstituteOption {
   route?: string;
   type: 'generic' | 'brand' | 'therapeutic';
   stock: number | null; // null means loading
+  /** Generic rows: non-expired dispensary stock across brands (API annotation). */
+  available_stock?: number;
+  brand_count?: number;
+  active_ingredient?: string;
+  category?: string;
   expiryDate: string;
   daysToExpiry: number;
   unitPrice: number;

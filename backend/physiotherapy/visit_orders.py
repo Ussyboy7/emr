@@ -7,6 +7,7 @@ from organization.models import SystemConfig
 from patients.nursing_leg_status import is_physio_clinic, visit_service_clinics
 
 ACTIVE_PHYSIO_ORDER_STATUSES = ("pending", "scheduled", "in_progress")
+AWAITING_PHYSIO_ASSESSMENT = "Awaiting physiotherapy assessment"
 
 
 def visit_has_physio_clinic(visit) -> bool:
@@ -46,9 +47,7 @@ def ensure_physio_order_for_visit(
         return existing, False
 
     if not diagnosis:
-        from common.diagnosis_resolution import resolve_patient_diagnosis_text
-
-        diagnosis = resolve_patient_diagnosis_text(visit.patient_id) or "Multi-clinic visit — Physiotherapy"
+        diagnosis = AWAITING_PHYSIO_ASSESSMENT
 
     clinics_label = ", ".join(visit_service_clinics(visit))
     create_kwargs = dict(

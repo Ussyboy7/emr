@@ -84,12 +84,12 @@ SECTION_BUILDERS: list[tuple[str, str, SectionBuilder]] = [
     ),
     (
         "physio_clinical_diagnosis",
-        "Physiotherapy Clinical Diagnosis",
+        "Physiotherapy Clinical Diagnosis (Legacy)",
         lambda s, e, org: build_physio_clinical_diagnosis_report(s, e, org_facility_id=org),
     ),
     (
         "eye_clinical_diagnosis",
-        "Ophthalmology Clinical Diagnosis",
+        "Ophthalmology Clinical Diagnosis (Legacy)",
         lambda s, e, org: build_eye_clinical_diagnosis_report(s, e, org_facility_id=org),
     ),
     (

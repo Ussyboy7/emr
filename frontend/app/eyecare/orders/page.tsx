@@ -613,6 +613,10 @@ export default function EyeClinicOrdersPage() {
 
   const saveSessionDocumentation = async (opts?: { complete?: boolean }) => {
     if (!currentSession || !selectedOrder) return;
+    if (opts?.complete && clinicDiagnoses.length === 0) {
+      toast.error('Record at least one eye clinic diagnosis before ending the session.');
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -627,7 +631,6 @@ export default function EyeClinicOrdersPage() {
         refraction_os: soapNote.objective.refraction.subjective.os.sphere,
         iop_od: soapNote.objective.diagnostics.iopOd ? Number(soapNote.objective.diagnostics.iopOd) : null,
         iop_os: soapNote.objective.diagnostics.iopOs ? Number(soapNote.objective.diagnostics.iopOs) : null,
-        diagnosis: soapNote.assessment.diagnosis,
         clinic_diagnoses: clinicDiagnoses,
         treatment_plan: soapNote.plan.managementPlan,
         special_instructions: sessionForm.special_instructions,
@@ -1690,6 +1693,9 @@ export default function EyeClinicOrdersPage() {
                         Eye clinic ICD-10 diagnosis for this treatment episode. This is what the Ophthalmology Clinical Diagnosis report counts; the referring doctor&apos;s diagnosis is not used.
                       </p>
                       <Icd10DiagnosisMultiPicker diagnoses={clinicDiagnoses} onChange={setClinicDiagnoses} />
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        At least one ICD-10 diagnosis is required before ending the session.
+                      </p>
                     </div>
                   </div>
 
@@ -1735,7 +1741,7 @@ export default function EyeClinicOrdersPage() {
                   {currentSession?.status === 'completed' ? 'Save changes' : 'Save session'}
                 </Button>
                 {currentSession?.status !== 'completed' && (
-                  <Button onClick={() => void saveSessionDocumentation({ complete: true })} disabled={isSubmitting} className="bg-green-500 hover:bg-green-600 text-white">
+                  <Button onClick={() => void saveSessionDocumentation({ complete: true })} disabled={isSubmitting || clinicDiagnoses.length === 0} className="bg-green-500 hover:bg-green-600 text-white">
                     {isSubmitting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <CheckCircle className="h-4 w-4 mr-2" />}
                     End Session
                   </Button>
