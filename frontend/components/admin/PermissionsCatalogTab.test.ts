@@ -80,7 +80,7 @@ describe('PermissionsCatalogTab assignment shortcut', () => {
     render(createElement(PermissionsCatalogTab, { onStatsChange }));
 
     await waitFor(() =>
-      expect(onStatsChange).toHaveBeenCalledWith({ total: 103, global: 5, granted: 0, unassigned: 98 }),
+      expect(onStatsChange).toHaveBeenCalledWith({ total: 108, global: 5, granted: 0, unassigned: 103 }),
     );
     expect(screen.queryByText('Total Pages')).toBeNull();
   });
