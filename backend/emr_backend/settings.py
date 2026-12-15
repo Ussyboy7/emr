@@ -296,6 +296,9 @@ REST_FRAMEWORK = {
         "file_upload": os.getenv("THROTTLE_FILE_UPLOAD", "60/hour"),
         "reports_export": os.getenv("THROTTLE_REPORTS_EXPORT", "30/hour"),
         "support_ticket": os.getenv("THROTTLE_SUPPORT_TICKET", "10/hour"),
+        # High limit: frontend batches warnings/errors every 2s per tab, and
+        # unauthenticated requests share one bucket per IP (hospital NAT).
+        "client_logs": os.getenv("THROTTLE_CLIENT_LOGS", "3000/min"),
     },
 }
 

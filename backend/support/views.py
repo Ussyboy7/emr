@@ -47,6 +47,21 @@ def _paginate_queryset(queryset, request):
 IT_TICKET_PAGES = ("/admin/support-tickets", "/admin/audit", "/admin")
 
 
+def _format_client_log_args(args):
+    if not isinstance(args, list):
+        return str(args)
+    parts = []
+    for arg in args:
+        if isinstance(arg, str):
+            parts.append(arg)
+        else:
+            try:
+                parts.append(json.dumps(arg, default=str))
+            except (TypeError, ValueError):
+                parts.append(str(arg))
+    return " ".join(parts)
+
+
 @document_api_view(
     tag="Common",
     summary="Receive client-side debug logs",
@@ -58,24 +73,38 @@ class ClientLogsView(views.APIView):
 
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "client_logs"
+
+    def _write_log(self, data):
+        level = str(data.get("level", "info")).lower()
+        if "args" in data:
+            message = _format_client_log_args(data.get("args"))
+        else:
+            message = data.get("message", "")
+        context = data.get("context", {})
+
+        log_message = f"CLIENT-{level.upper()}: {message}"
+        if context:
+            log_message += f" | Context: {context}"
+
+        if level == "error":
+            logger.error(log_message)
+        elif level == "warn":
+            logger.warning(log_message)
+        else:
+            logger.info(log_message)
 
     def post(self, request):
         try:
             data = request.data if isinstance(request.data, dict) else json.loads(request.body)
-            level = data.get("level", "info")
-            message = data.get("message", "")
-            context = data.get("context", {})
-
-            log_message = f"CLIENT-{level.upper()}: {message}"
-            if context:
-                log_message += f" | Context: {context}"
-
-            if level.lower() == "error":
-                logger.error(log_message)
-            elif level.lower() == "warn":
-                logger.warning(log_message)
+            entries = data.get("entries")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        self._write_log(entry)
             else:
-                logger.info(log_message)
+                self._write_log(data)
 
             return Response({"status": "logged"})
 
