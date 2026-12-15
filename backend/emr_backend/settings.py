@@ -427,13 +427,15 @@ else:
                     {
                         "address": f"redis://{REDIS_HOST}:{REDIS_PORT}/0",
                         "password": REDIS_PASSWORD,
-                        # channels_redis defaults to a pool of 10 connections;
-                        # with several open tabs/users this is exhausted and
-                        # every group_add raises MaxConnectionsError, dropping
-                        # WebSockets and triggering a reconnect storm. Raise the
-                        # pool limit. Passed through create_pool to
-                        # ConnectionPool.from_url (host-level kwarg).
-                        "max_connections": 50,
+                        # channels_redis defaults to a pool of 10 connections.
+                        # Each open notifications WebSocket holds one connection
+                        # while waiting for messages, so the pool must exceed
+                        # the number of open tabs/users. At 50 the pool filled
+                        # up and every new group_add raised MaxConnectionsError.
+                        # Redis allows 10000 clients by default. Passed through
+                        # create_pool to ConnectionPool.from_url (host-level
+                        # kwarg).
+                        "max_connections": 500,
                         # channels_redis blocks on a Redis BZPOPMIN with a 5s
                         # timeout while receiving; redis-py 8.x defaults
                         # socket_timeout to 5s too, so the client read times
