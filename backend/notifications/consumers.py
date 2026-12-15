@@ -29,11 +29,16 @@ class NotificationConsumer(AsyncJsonWebsocketConsumer):
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
 
-        # Send initial unread count
-        await self.send_json({
-            "type": "unread_count",
-            "count": await self._get_unread_count(),
-        })
+        # Send initial unread count. The client may close the socket right
+        # after accept (tab closed/navigated); then the send fails. Return
+        # normally so channels dispatches disconnect() and removes the group.
+        try:
+            await self.send_json({
+                "type": "unread_count",
+                "count": await self._get_unread_count(),
+            })
+        except Exception:
+            logger.debug("Client disconnected before initial unread count was sent")
 
     async def disconnect(self, close_code):
         try:
