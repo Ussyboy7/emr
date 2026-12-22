@@ -1509,6 +1509,10 @@ class LabTestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
     serializer_class = LabTestSerializer
     facility_filter_field = 'order__location_clinic'
     facility_scope_fields = ('order__location_clinic', 'order__processing_clinic', 'processing_clinic')
+    # Match LabResultViewSet/LabOrderViewSet: facility-less (legacy/external)
+    # tests are visible on the verification page, so status updates (reject)
+    # must be able to reach them too.
+    include_unassigned_scope = True
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['order', 'status', 'processing_method', 'order__patient']
     ordering_fields = ['created_at']
