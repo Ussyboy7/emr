@@ -127,9 +127,11 @@ export function isPathAllowedByPages(
   }
 
   // Shared care session route: reachable from Ward Rounds and Ward Care.
+  // Check through the normal page rule so parent grants like `/nursing` work.
   if (
     normalizedPath.startsWith("/wards/admissions/") &&
-    (allowed.includes("/consultation/wards") || allowed.includes("/nursing/wards"))
+    (isPathAllowedByPages("/consultation/wards", allowedPages, deniedPages) ||
+      isPathAllowedByPages("/nursing/wards", allowedPages, deniedPages))
   ) {
     allowDepth = Math.max(allowDepth, normalizedPath.length);
   }
