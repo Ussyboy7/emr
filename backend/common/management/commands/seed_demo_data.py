@@ -308,6 +308,8 @@ class Command(BaseCommand):
                     '/nursing/procedures',  # nursing_procedures
                     '/nursing/procedures/history',  # nursing_notes (map to notes)
                     '/nursing/wards',  # nursing_triage (map to triage)
+                    '/nursing/inventory',  # Ward Stock
+                    '/nursing/requests',  # Drug Requests
 
                     # Laboratory - Selected pages only
                     '/laboratory/orders',  # Lab Orders - lab_orders_view

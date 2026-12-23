@@ -163,8 +163,21 @@ class NursingOrderCreateTests(NursingOrderAPITestCase):
 
     def test_nurse_cannot_create_ward_doctor_order(self):
         self.client.force_authenticate(user=self.nurse)
-        resp = self.client.post(BASE_URL, self.valid_payload, format="json")
+        payload = {**self.valid_payload, "order_type": "ward instruction"}
+        resp = self.client.post(BASE_URL, payload, format="json")
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_nurse_can_add_queue_procedure(self):
+        self.client.force_authenticate(user=self.nurse)
+        payload = {
+            "patient": self.patient.id,
+            "order_type": "Injection",
+            "description": "IM Diclofenac 75mg stat",
+            "priority": "medium",
+            "visit": self.visit.id,
+        }
+        resp = self.client.post(BASE_URL, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
 
 
 class NursingOrderListTests(NursingOrderAPITestCase):

@@ -56,12 +56,25 @@ class NursingOrderViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         'dressing',
     }
 
+    # Order types nurses may add from the outpatient Procedures queue.
+    NURSE_QUEUE_ORDER_TYPES = {'injection', 'dressing'}
+
     def _is_ward_order_type(self, order_type):
         normalized = (order_type or '').strip().lower()
         return normalized in self.WARD_ORDER_TYPES
 
-    def _assert_can_create_order(self, order_type):
-        if self._is_ward_order_type(order_type):
+    def _requires_doctor_for_create(self, validated_data):
+        normalized = (validated_data.get('order_type') or '').strip().lower()
+        if not self._is_ward_order_type(normalized):
+            return False
+        if normalized in self.NURSE_QUEUE_ORDER_TYPES:
+            # Same order types are used on ward rounds and in consultation,
+            # where they must be tied to an admission/session and ordered by a doctor.
+            return bool(validated_data.get('admission') or validated_data.get('consultation_session'))
+        return True
+
+    def _assert_can_create_order(self, validated_data):
+        if self._requires_doctor_for_create(validated_data):
             ensure_doctor_action(self.request.user, "Only doctors can create or edit ward doctor orders.")
         else:
             ensure_capability(
@@ -211,7 +224,7 @@ class NursingOrderViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         })
 
     def perform_create(self, serializer):
-        self._assert_can_create_order(serializer.validated_data.get('order_type'))
+        self._assert_can_create_order(serializer.validated_data)
         self.auto_set_facility(serializer)
         save_kwargs = {'created_by': self.request.user}
         if not serializer.validated_data.get('ordered_by'):

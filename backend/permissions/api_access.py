@@ -276,6 +276,26 @@ def check_api_page_access(
             )
         return has_any( ("/radiology/orders", "/radiology"))
 
+    # Ward Stock / Drug Requests pages use pharmacy inventory, medication search,
+    # and Store -> Ward Care stock-request APIs.
+    if api_path.startswith("pharmacy/inventory") and method in ("GET", "HEAD", "OPTIONS"):
+        if has_any(("/nursing/inventory", "/nursing/requests")):
+            return True
+
+    if api_path.startswith("pharmacy/stock-requests"):
+        if has_any(("/nursing/requests", "/nursing/inventory")):
+            if method in ("GET", "HEAD", "OPTIONS"):
+                return True
+            if method == "POST" and (
+                api_path.rstrip("/").endswith("pharmacy/stock-requests")
+                or "confirm_receipt" in api_path
+            ):
+                return True
+
+    if api_path.startswith("pharmacy/medications") and method in ("GET", "HEAD", "OPTIONS"):
+        if has_any(("/nursing/requests", "/nursing/inventory")):
+            return True
+
     # Consultation can create prescriptions and search generics for prescribing.
     if api_path.startswith("pharmacy/hod-stock-issues/"):
         hod_pages = ("/pharmacy/hod-store", "/pharmacy/hod-store/history")

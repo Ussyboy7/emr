@@ -254,6 +254,30 @@ class ApiAccessTests(SimpleTestCase):
         allowed = {"/consultation/start"}
         self.assertTrue(check_api_page_access("laboratory/templates/", "GET", allowed))
 
+    def test_ward_stock_and_requests_allowed_for_nursing_pages(self):
+        allowed = {"/nursing"}
+        for path, method in (
+            ("pharmacy/inventory/", "GET"),
+            ("pharmacy/inventory/list-stats/", "GET"),
+            ("pharmacy/stock-requests/", "GET"),
+            ("pharmacy/stock-requests/", "POST"),
+            ("pharmacy/stock-requests/list-stats/", "GET"),
+            ("pharmacy/stock-requests/7/confirm_receipt/", "POST"),
+            ("pharmacy/medications/", "GET"),
+        ):
+            with self.subTest(path=path, method=method):
+                self.assertTrue(check_api_page_access(path, method, allowed))
+
+    def test_ward_stock_approve_denied_for_nursing_pages(self):
+        allowed = {"/nursing/requests"}
+        self.assertFalse(check_api_page_access("pharmacy/stock-requests/7/approve/", "POST", allowed))
+        self.assertFalse(check_api_page_access("pharmacy/stock-requests/7/fulfill/", "POST", allowed))
+
+    def test_ward_stock_denied_without_nursing_or_pharmacy_pages(self):
+        allowed = {"/laboratory"}
+        self.assertFalse(check_api_page_access("pharmacy/inventory/", "GET", allowed))
+        self.assertFalse(check_api_page_access("pharmacy/stock-requests/", "GET", allowed))
+
     def test_normalize_api_path(self):
         self.assertEqual(normalize_api_path("/api/v1/nursing/orders/"), "nursing/orders/")
         self.assertEqual(normalize_api_path("v1/pharmacy/prescriptions/"), "pharmacy/prescriptions/")
