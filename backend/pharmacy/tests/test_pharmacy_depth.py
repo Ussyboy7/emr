@@ -229,6 +229,33 @@ class StockRequestWorkflowTest(APITestCase):
         inv.refresh_from_db()
         self.assertEqual(inv.quantity, Decimal("150"))
 
+    def test_fulfill_to_ward_sets_inventory_clinic(self):
+        """Store→Ward Care stock carries the requesting clinic so Ward Stock shows it."""
+        from organization.models import Clinic
+
+        clinic = Clinic.objects.create(name="Ward Test Clinic", code="WARD-TEST-1")
+        self.user.location_clinic = clinic
+        self.user.save(update_fields=["location_clinic"])
+        MedicationInventory.objects.create(
+            medication=self.medication,
+            batch_number="B-WARD-1",
+            expiry_date=date.today() + timedelta(days=365),
+            quantity=Decimal("100"),
+            unit="tablet",
+            location="Store",
+        )
+        sr = self._create_stock_request(to_location="Ward Care").data
+        self.client.post(f"/api/v1/pharmacy/stock-requests/{sr['id']}/approve/")
+        resp = self.client.post(
+            f"/api/v1/pharmacy/stock-requests/{sr['id']}/fulfill/"
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        ward = MedicationInventory.objects.get(
+            location="Ward Care", batch_number="B-WARD-1"
+        )
+        self.assertEqual(ward.location_clinic_id, clinic.id)
+        self.assertEqual(ward.quantity, Decimal("50"))
+
     # -- confirm receipt --
 
     def test_confirm_receipt_after_fulfill(self):

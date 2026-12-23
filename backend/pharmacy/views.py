@@ -2826,26 +2826,51 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                     )
                 else:
                     dest_supplier = inv_item.supplier
-                    dest_inv, created = MedicationInventory.objects.get_or_create(
+                    from pharmacy.central_store import get_central_store_clinic_id
+                    from pharmacy.hod_store import is_central_store_location, is_hod_store_location
+                    from accounts.utils import resolve_facility
+
+                    dest_location = stock_request.to_location
+                    if is_central_store_location(dest_location) or is_hod_store_location(dest_location):
+                        dest_clinic_id = get_central_store_clinic_id()
+                    else:
+                        dest_clinic = stock_request.location_clinic
+                        if dest_clinic is None and stock_request.requested_by_id:
+                            dest_clinic = resolve_facility(stock_request.requested_by)
+                        dest_clinic_id = dest_clinic.id if dest_clinic else None
+
+                    dest_qs = MedicationInventory.objects.select_for_update().filter(
                         medication=item.medication,
                         batch_number=inv_item.batch_number,
-                        location=stock_request.to_location,
-                        defaults={
-                            'expiry_date': inv_item.expiry_date,
-                            'quantity': 0,
-                            'min_stock_level': inv_item.min_stock_level,
-                            'unit': inv_item.unit,
-                            'supplier': dest_supplier
-                        }
+                        location=dest_location,
                     )
-                    if not created:
+                    if dest_clinic_id is not None:
+                        dest_qs = dest_qs.filter(
+                            Q(location_clinic_id=dest_clinic_id) | Q(location_clinic_id__isnull=True)
+                        )
+                    dest_inv = dest_qs.order_by('id').first()
+                    if dest_inv is None:
+                        dest_inv = MedicationInventory.objects.create(
+                            medication=item.medication,
+                            batch_number=inv_item.batch_number,
+                            location=dest_location,
+                            location_clinic_id=dest_clinic_id,
+                            expiry_date=inv_item.expiry_date,
+                            quantity=transfer_qty,
+                            min_stock_level=inv_item.min_stock_level,
+                            unit=inv_item.unit,
+                            supplier=dest_supplier,
+                        )
+                    else:
                         dest_inv.quantity = F('quantity') + transfer_qty
+                        update_fields = ['quantity']
                         if dest_inv.min_stock_level == 0 and inv_item.min_stock_level:
                             dest_inv.min_stock_level = inv_item.min_stock_level
-                        dest_inv.save(update_fields=['quantity', 'min_stock_level'])
-                    else:
-                        dest_inv.quantity = transfer_qty
-                        dest_inv.save()
+                            update_fields.append('min_stock_level')
+                        if dest_clinic_id is not None and dest_inv.location_clinic_id is None:
+                            dest_inv.location_clinic_id = dest_clinic_id
+                            update_fields.append('location_clinic')
+                        dest_inv.save(update_fields=update_fields)
                     StockIssueLine.objects.create(
                         issue=issue,
                         medication=item.medication,
