@@ -303,6 +303,11 @@ def check_api_page_access(
             return has_any( hod_pages)
         return has_any( ("/pharmacy/hod-store",))
 
+    # Nurses search generics when adding injection procedures on the Procedures queue.
+    if api_path.startswith("pharmacy/generics/for_prescription/") and method in ("GET", "HEAD", "OPTIONS"):
+        if has_any(("/nursing/procedures", "/nursing")):
+            return True
+
     if api_path.startswith("pharmacy/prescriptions/") or api_path.startswith("pharmacy/generics/for_prescription/"):
         if method in ("GET", "HEAD", "OPTIONS", "POST"):
             return _consultation_clinical_access(allowed_pages, denied) or has_any( ("/pharmacy/prescriptions", "/pharmacy"),
@@ -431,8 +436,9 @@ def check_api_page_access(
                 return user_has_clinical_module_access(allowed_pages)
             return has_any( MEDICAL_RECORDS_PAGES)
         if _VISIT_LIST.match(api_path.rstrip("/")):
+            # Nurses create a nursing_procedure visit when adding a procedure to the queue.
             return _consultation_clinical_access(allowed_pages, denied) or has_any(
-                ("/medical-records/visits/new", "/medical-records/visits"),
+                ("/medical-records/visits/new", "/medical-records/visits", "/nursing"),
             )
         return _consultation_clinical_access(allowed_pages, denied) or has_any(
             (

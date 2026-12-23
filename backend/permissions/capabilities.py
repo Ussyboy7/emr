@@ -47,6 +47,7 @@ PAGE_TO_CAPABILITIES: dict[str, frozenset[str]] = {
     "/hr/exemptions": frozenset({"hr_compliance_manage"}),
     "/consultation/wards": frozenset({"ward_order_create", "ward_order_edit"}),
     "/nursing/wards": frozenset({"ward_order_perform"}),
+    "/nursing/procedures": frozenset({"ward_order_perform"}),
     # Write actions implied by module pages (admins can tighten roles later by
     # removing the capability without revoking page access).
     "/laboratory": frozenset({"lab_collect", "lab_process", "lab_result_submit", "lab_result_verify"}),

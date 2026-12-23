@@ -59,6 +59,7 @@ export const PAGE_TO_CAPABILITIES: Record<string, string[]> = {
   "/hr/exemptions": ["hr_compliance_manage"],
   "/consultation/wards": ["ward_order_create", "ward_order_edit"],
   "/nursing/wards": ["ward_order_perform"],
+  "/nursing/procedures": ["ward_order_perform"],
   "/laboratory": ["lab_collect", "lab_process", "lab_result_submit", "lab_result_verify"],
   "/radiology": ["radiology_perform", "radiology_result_verify"],
   "/pharmacy": ["pharmacy_dispense", "pharmacy_stock_issue", "pharmacy_inventory_adjust"],

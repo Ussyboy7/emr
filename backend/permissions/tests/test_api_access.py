@@ -302,6 +302,23 @@ class ApiAccessTests(SimpleTestCase):
         allowed = {"/consultation/start"}
         self.assertTrue(check_api_page_access("visits/", "POST", allowed))
 
+    def test_visit_create_allowed_for_nursing_procedures(self):
+        allowed = {"/nursing/procedures"}
+        self.assertTrue(check_api_page_access("visits/", "POST", allowed))
+        self.assertFalse(check_api_page_access("visits/", "POST", {"/laboratory"}))
+
+    def test_nursing_injection_generic_search_allowed(self):
+        allowed = {"/nursing/procedures"}
+        self.assertTrue(check_api_page_access("pharmacy/generics/for_prescription/", "GET", allowed))
+        self.assertFalse(check_api_page_access("pharmacy/generics/for_prescription/", "GET", {"/laboratory"}))
+
+    def test_nursing_procedures_page_implies_order_capabilities(self):
+        from permissions.user_capabilities import _capabilities_from_pages
+
+        caps = _capabilities_from_pages({"/nursing/procedures"})
+        self.assertIn("nursing_order_create", caps)
+        self.assertIn("ward_order_perform", caps)
+
     def test_visit_list_allowed_for_nursing_pool_queue(self):
         allowed = {"/nursing/pool-queue"}
         self.assertTrue(check_api_page_access("visits/", "GET", allowed))
