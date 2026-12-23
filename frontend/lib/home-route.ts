@@ -126,6 +126,14 @@ export function isPathAllowedByPages(
     allowDepth = Math.max(allowDepth, normalizedPath.length);
   }
 
+  // Shared care session route: reachable from Ward Rounds and Ward Care.
+  if (
+    normalizedPath.startsWith("/wards/admissions/") &&
+    (allowed.includes("/consultation/wards") || allowed.includes("/nursing/wards"))
+  ) {
+    allowDepth = Math.max(allowDepth, normalizedPath.length);
+  }
+
   return allowDepth > denyDepth && allowDepth > 0;
 }
 

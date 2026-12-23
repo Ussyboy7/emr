@@ -308,6 +308,11 @@ def check_api_page_access(
         if has_any(("/nursing/procedures", "/nursing")):
             return True
 
+    # Ward Care needs read-only prescriptions to show medication orders sent to Pharmacy.
+    if api_path.startswith("pharmacy/prescriptions/") and method in ("GET", "HEAD", "OPTIONS"):
+        if has_any(("/nursing/wards",)):
+            return True
+
     if api_path.startswith("pharmacy/prescriptions/") or api_path.startswith("pharmacy/generics/for_prescription/"):
         if method in ("GET", "HEAD", "OPTIONS", "POST"):
             return _consultation_clinical_access(allowed_pages, denied) or has_any( ("/pharmacy/prescriptions", "/pharmacy"),

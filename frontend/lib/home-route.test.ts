@@ -110,6 +110,12 @@ describe('isPathAllowedByPages', () => {
     expect(isPathAllowedByPages('/medical-records/patients/123', ['/medical-records/patient-records'])).toBe(true);
   });
 
+  it('allows the shared care session for ward rounds and ward care roles', () => {
+    expect(isPathAllowedByPages('/wards/admissions/77', ['/consultation/wards'])).toBe(true);
+    expect(isPathAllowedByPages('/wards/admissions/77', ['/nursing/wards'])).toBe(true);
+    expect(isPathAllowedByPages('/wards/admissions/77', ['/nursing/procedures'])).toBe(false);
+  });
+
   it('allows manage patients when parent medical-records is granted', () => {
     expect(isPathAllowedByPages('/medical-records/patients', ['/medical-records'])).toBe(true);
   });

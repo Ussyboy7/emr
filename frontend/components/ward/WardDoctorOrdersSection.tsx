@@ -785,7 +785,7 @@ export function WardDoctorOrdersSection({
     o.source !== 'pharmacy';
 
   const canCompleteInstruction = (o: WardNursingOrderRow) =>
-    (allowPerformOrders || allowEditCancelOrders) &&
+    allowPerformOrders &&
     admission.status === 'admitted' &&
     isInstructionType(o.order_type) &&
     isActiveStatus(o.status);

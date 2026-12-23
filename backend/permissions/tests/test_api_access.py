@@ -396,6 +396,12 @@ class ApiAccessTests(SimpleTestCase):
         self.assertFalse(check_api_page_access("observation-vitals/", "GET", allowed))
         self.assertFalse(check_api_page_access("assignments/", "POST", allowed))
 
+    def test_ward_care_can_read_prescriptions_for_medication_orders(self):
+        allowed = {"/nursing/wards"}
+        self.assertTrue(check_api_page_access("pharmacy/prescriptions/", "GET", allowed))
+        self.assertFalse(check_api_page_access("pharmacy/prescriptions/", "POST", allowed))
+        self.assertFalse(check_api_page_access("pharmacy/prescriptions/", "GET", {"/laboratory"}))
+
     def test_security_settings_get_allowed_for_any_authenticated_pages(self):
         allowed = {"/nursing"}
         self.assertTrue(check_api_page_access("organization/security-settings/", "GET", allowed))

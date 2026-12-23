@@ -76,6 +76,10 @@ export default function CareSessionPage() {
     return isCareSessionTab(v || "") ? v as CareSessionTab : "overview";
   }, [searchParams]);
   const isNursingContext = searchParams?.get("source") === "nursing";
+  // Derive ward-care mode from the user's role, not only the URL query.
+  // Doctors always get Ward rounds; nurses always get Ward Care.
+  const isDoctorRole = userCanAddWardDoctorOrders(currentUser);
+  const nursingMode = isDoctorRole ? false : (isNursingContext || userCanPerformWardOrders(currentUser));
 
   const setActiveTab = useCallback((tab: CareSessionTab) => {
     const source = searchParams?.get("source");
@@ -229,7 +233,7 @@ export default function CareSessionPage() {
   };
 
   const handleSaveObservation = async () => {
-    if (!admission || !isNursingContext) return;
+    if (!admission || !nursingMode) return;
     const v = observationData.vitals;
     if (!observationData.current_condition && !observationData.vitals_notes.trim() && !observationData.escalate && !hasAnyVitalsEntry(v)) {
       toast.error("Please enter a condition, vitals, or escalation");
@@ -490,15 +494,15 @@ export default function CareSessionPage() {
                   <AlertTriangle className="h-5 w-5 text-red-500" />
                   <p className="text-red-600 dark:text-red-400">{error || "Admission not found"}</p>
                 </div>
-                <Link href={isNursingContext ? "/nursing/wards" : "/consultation/wards"} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">
-                  <ArrowLeft className="h-4 w-4" /> Back to {isNursingContext ? "Ward Care" : "Ward Rounds"}
+                <Link href={nursingMode ? "/nursing/wards" : "/consultation/wards"} className="text-sm text-muted-foreground hover:text-foreground inline-flex items-center gap-1">
+                  <ArrowLeft className="h-4 w-4" /> Back to {nursingMode ? "Ward Care" : "Ward Rounds"}
                 </Link>
               </div>
             </CardContent>
           </Card>
           <div className="h-4" />
-          <Link href={isNursingContext ? "/nursing/wards" : "/consultation/wards"} className="text-sm text-primary inline-flex items-center gap-1">
-            <ArrowLeft className="h-4 w-4" /> Back to {isNursingContext ? "Ward Care" : "Ward Rounds"}
+          <Link href={nursingMode ? "/nursing/wards" : "/consultation/wards"} className="text-sm text-primary inline-flex items-center gap-1">
+            <ArrowLeft className="h-4 w-4" /> Back to {nursingMode ? "Ward Care" : "Ward Rounds"}
           </Link>
         </div>
       </DashboardLayout>
@@ -509,8 +513,8 @@ export default function CareSessionPage() {
     <DashboardLayout>
       <div className="container mx-auto p-4 sm:p-6 space-y-4 sm:space-y-5 min-h-0 flex flex-col">
         <div>
-          <Link href={isNursingContext ? "/nursing/wards" : "/consultation/wards"} className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1">
-            <ArrowLeft className="h-3.5 w-3.5" /> {isNursingContext ? "Ward Care" : "Ward rounds"}
+          <Link href={nursingMode ? "/nursing/wards" : "/consultation/wards"} className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1">
+            <ArrowLeft className="h-3.5 w-3.5" /> {nursingMode ? "Ward Care" : "Ward rounds"}
           </Link>
         </div>
         <CareSessionPageHeader
@@ -525,7 +529,7 @@ export default function CareSessionPage() {
           onDownloadReferralLetter={() => void handleDownloadReferralLetter()}
           onDownloadResponsibility={(formType) => void handleDownloadResponsibilityForm(formType)}
           getResponsibilityFormVariant={getResponsibilityFormVariant}
-          onInitiateDischarge={!isNursingContext ? () => setShowDischargeDialog(true) : undefined}
+          onInitiateDischarge={isDoctorRole ? () => setShowDischargeDialog(true) : undefined}
         />
         <div className="flex flex-col">
         <CareSessionTabs
@@ -550,7 +554,7 @@ export default function CareSessionPage() {
             onRequestAddInstruction={requestAddInstruction}
             openAddInstruction={openAddInstruction}
             onAddInstructionOpened={() => setOpenAddInstruction(false)}
-            nursingMode={isNursingContext}
+            nursingMode={nursingMode}
             observationData={observationData}
             onObservationChange={setObservationData}
             onSaveObservation={() => void handleSaveObservation()}
