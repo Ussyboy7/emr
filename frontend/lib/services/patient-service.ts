@@ -132,6 +132,8 @@ export interface Patient {
   employee_type?: string;
   division?: string;
   location?: string;
+  location_clinic?: number | null;
+  location_clinic_name?: string | null;
   nonnpa_type?: string;
   dependent_type?: string;
   principal_staff?: number;
@@ -616,6 +618,21 @@ class PatientService {
   async convertToCsr(patientId: number): Promise<{ patient: Patient; dependents_converted: number }> {
     return apiFetch<{ patient: Patient; dependents_converted: number }>(`/patients/${patientId}/convert-to-csr/`, {
       method: 'PATCH',
+    });
+  }
+
+  async convertToEmployee(
+    patientId: number,
+    payload: {
+      personal_number: string;
+      employee_type?: string;
+      division?: string | null;
+      location?: string | null;
+    },
+  ): Promise<{ patient: Patient }> {
+    return apiFetch<{ patient: Patient }>(`/patients/${patientId}/convert-to-employee/`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     });
   }
 

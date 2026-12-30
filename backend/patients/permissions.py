@@ -15,7 +15,7 @@ def is_system_admin_user(user) -> bool:
 
 
 def can_manage_patient_lifecycle(user) -> bool:
-    """Employee→Retiree, Staff→Officer, Retiree→CSR: capability or dept head/deputy."""
+    """Employee→Retiree, Staff→Officer, Retiree→CSR, CSR→Employee: capability or dept head/deputy."""
     if not user or not getattr(user, "is_authenticated", False):
         return False
     if getattr(user, "is_superuser", False):
@@ -25,6 +25,8 @@ def can_manage_patient_lifecycle(user) -> bool:
     if user_has_capability(user, "patient_promote_officer"):
         return True
     if user_has_capability(user, "patient_convert_retiree"):
+        return True
+    if user_has_capability(user, "patient_convert_employee"):
         return True
     return manages_department(user)
 

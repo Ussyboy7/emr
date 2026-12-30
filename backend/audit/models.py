@@ -25,6 +25,7 @@ class ActivityLog(models.Model):
         ('merge', 'Merge'),
         ('promote', 'Promote'),
         ('convert_to_csr', 'Convert to CSR'),
+        ('convert_to_employee', 'Convert to Employee'),
     ]
     
     SEVERITY_CHOICES = [

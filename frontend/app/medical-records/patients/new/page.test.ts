@@ -5,10 +5,11 @@ import { describe, expect, it } from 'vitest';
 const pageSource = readFileSync(resolve(__dirname, 'page.tsx'), 'utf8');
 
 describe('Register Patient wizard CTAs', () => {
-  it('loads clinic choices and uses state-aware location placeholders', () => {
+  it('loads clinic and work location choices separately with state-aware placeholders', () => {
     expect(pageSource).toContain('useLocationOptions');
-    expect(pageSource).toContain('getLocationOptionsPlaceholder({ loading: locationsLoading, error: locationsError, locations: locationOptions })');
-    expect(pageSource).not.toContain('useWorkLocationOptions');
+    expect(pageSource).toContain('useWorkLocationOptions');
+    expect(pageSource).toContain('getLocationOptionsPlaceholder({ loading: clinicsLoading, error: clinicsError, locations: clinicOptions })');
+    expect(pageSource).toContain('getWorkLocationOptionsPlaceholder({ loading: workLocationsLoading, locations: workLocationOptions })');
   });
 
   it('uses Next for every in-wizard step button', () => {

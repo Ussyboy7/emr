@@ -30,14 +30,15 @@ export function canUnmergePatient(user?: User | null): boolean {
   return hasCap(user ?? null, "patient_unmerge");
 }
 
-/** Employee→Retiree, Staff→Officer, Retiree→CSR (capability or dept head/deputy). */
+/** Employee→Retiree, Staff→Officer, Retiree→CSR, CSR→Employee (capability or dept head/deputy). */
 export function canManagePatientLifecycle(user?: User | null): boolean {
   if (!user) return false;
   if (user.isSuperuser) return true;
   if (
     hasCap(user, "patient_convert_csr") ||
     hasCap(user, "patient_promote_officer") ||
-    hasCap(user, "patient_convert_retiree")
+    hasCap(user, "patient_convert_retiree") ||
+    hasCap(user, "patient_convert_employee")
   ) {
     return true;
   }

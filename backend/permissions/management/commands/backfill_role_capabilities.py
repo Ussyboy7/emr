@@ -44,6 +44,7 @@ NAME_PRESETS: dict[str, tuple[str, ...]] = {
         "patient_convert_retiree",
         "patient_promote_officer",
         "patient_convert_csr",
+        "patient_convert_employee",
     ),
     "medical doctor": ("annual_checkup_signoff",),
     "human resources officer": ("hr_compliance_manage",),

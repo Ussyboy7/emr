@@ -23,7 +23,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { patientService, type Patient as ApiPatient } from '@/lib/services';
 import { resolvePatientNumericId, resolvePatientRecord } from '@/lib/utils/patient-id';
-import { normalizePatientTitleValue } from '@/lib/constants/patient';
+import { normalizePatientTitleValue, NPA_DIVISIONS, EMPLOYEE_TYPES } from '@/lib/constants/patient';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useMedicalRecordsPageAuth } from '@/hooks/use-medical-records-page-auth';
 import { formatPatientCategoryLabel, getPatientCategoryBorderClass } from '@/lib/medical-records/patient-category';
@@ -43,6 +43,7 @@ import { PrincipalDependentsModal } from '@/components/shared/PrincipalDependent
 import { PatientAvatar } from "@/components/shared/PatientAvatar";
 import { EditPatientDialog } from '@/components/medical-records/EditPatientDialog';
 import { useWorkLocationOptions } from '@/hooks/use-work-location-options';
+import { useLocationOptions } from '@/hooks/use-location-options';
 import { useReloadOnFocus } from '@/hooks/use-reload-on-focus';
 import { joinDisplayParts } from '@/lib/utils/clinic-utils';
 import { AdvancedFiltersButton } from '@/components/shared/AdvancedFiltersButton';
@@ -87,6 +88,7 @@ type Patient = {
   lastVisit: string;
   totalVisits: number;
   location: string;
+  clinicFacilityId?: string;
   photo: string | null;
   registeredAt: string;
   primaryPatient?: string;
@@ -157,6 +159,7 @@ const transformPatient = (apiPatient: ApiPatient): Patient => {
     lastVisit: apiPatient.last_visit_at ? formatDate(apiPatient.last_visit_at) : '',
     totalVisits: Number(apiPatient.total_visits || 0),
     location: getLocation(apiPatient),
+    clinicFacilityId: apiPatient.location_clinic != null ? String(apiPatient.location_clinic) : '',
     photo: apiPatient.photo ?? null,
     registeredAt: toApiDateFromInstant(apiPatient.created_at),
     primaryPatient: apiPatient.principal_staff_full_name || '',
@@ -165,6 +168,9 @@ const transformPatient = (apiPatient: ApiPatient): Patient => {
   };
 };
 
+const isCsrPatient = (patient: Patient): boolean =>
+  patient.category === 'NonNPA' && (patient.nonNpaType || '').trim().toUpperCase() === 'CSR';
+
 const categories = ["All Categories", "Employee", "Retiree", "Dependent", "NonNPA"];
 
 function PatientsListPageContent() {
@@ -172,7 +178,8 @@ function PatientsListPageContent() {
   const searchParams = useSearchParams();
   const { currentUser } = useCurrentUser();
   const { ready, authError, handleAuthError } = useMedicalRecordsPageAuth();
-  const { locations: locationOptions } = useWorkLocationOptions();
+  const { locations: workLocationOptions, loading: workLocationsLoading } = useWorkLocationOptions();
+  const { locations: clinicOptions, loading: clinicsLoading, error: clinicsError } = useLocationOptions();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -212,6 +219,7 @@ function PatientsListPageContent() {
     bloodGroup: '',
     genotype: '',
     location: '',
+    clinicFacilityId: '',
     division: '',
     employeeType: '',
     nonnpaType: '',
@@ -244,6 +252,14 @@ function PatientsListPageContent() {
   const [convertingToCsr, setConvertingToCsr] = useState(false);
   const [patientToConvertCsr, setPatientToConvertCsr] = useState<Patient | null>(null);
   const [csrDependentCount, setCsrDependentCount] = useState(0);
+  // Convert to Employee state
+  const [isEmployeeConversionOpen, setIsEmployeeConversionOpen] = useState(false);
+  const [convertingToEmployee, setConvertingToEmployee] = useState(false);
+  const [patientToConvertEmployee, setPatientToConvertEmployee] = useState<Patient | null>(null);
+  const [employeePersonalNumber, setEmployeePersonalNumber] = useState('');
+  const [employeeType, setEmployeeType] = useState('Staff');
+  const [employeeDivision, setEmployeeDivision] = useState('');
+  const [employeeLocation, setEmployeeLocation] = useState('');
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [patientToDelete, setPatientToDelete] = useState<Patient | null>(null);
   const [deletingPatient, setDeletingPatient] = useState(false);
@@ -571,6 +587,46 @@ function PatientsListPageContent() {
     });
   };
 
+  // Convert to Employee handlers
+  const openEmployeeConversion = (patient: Patient) => {
+    openDialogAfterMenuClose(() => {
+      setPatientToConvertEmployee(patient);
+      setEmployeePersonalNumber('');
+      setEmployeeType('Staff');
+      setEmployeeDivision('');
+      setEmployeeLocation('');
+      setIsEmployeeConversionOpen(true);
+    });
+  };
+
+  const handleEmployeeConversion = async () => {
+    if (!patientToConvertEmployee || !employeePersonalNumber.trim()) return;
+    setConvertingToEmployee(true);
+    try {
+      const numericId = Number(patientToConvertEmployee.numericId || patientToConvertEmployee.id);
+      const result = await patientService.convertToEmployee(numericId, {
+        personal_number: employeePersonalNumber.trim(),
+        employee_type: employeeType,
+        division: employeeDivision || null,
+        location: employeeLocation || null,
+      });
+      toast.success(
+        `${patientToConvertEmployee.name} converted to Employee (${result.patient.patient_id}).`,
+      );
+      setIsEmployeeConversionOpen(false);
+      setPatientToConvertEmployee(null);
+      setEmployeePersonalNumber('');
+      setEmployeeType('Staff');
+      setEmployeeDivision('');
+      setEmployeeLocation('');
+      await loadPatients();
+    } catch (error: any) {
+      toast.error(error?.message || 'Failed to convert patient to Employee');
+    } finally {
+      setConvertingToEmployee(false);
+    }
+  };
+
   // Merge handler — opens the side-by-side merge dialog.
   const openMergeDialog = (patient: Patient) => {
     // The local Patient and the dialog's LocalPatient are structurally
@@ -655,6 +711,7 @@ function PatientsListPageContent() {
       bloodGroup: '',
       genotype: '',
       location: '',
+      clinicFacilityId: '',
       division: '',
       employeeType: '',
       nonnpaType: '',
@@ -745,6 +802,7 @@ function PatientsListPageContent() {
         bloodGroup: apiPatient.blood_group || '',
         genotype: apiPatient.genotype || '',
         location: apiPatient.location || '',
+        clinicFacilityId: apiPatient.location_clinic != null ? String(apiPatient.location_clinic) : '',
         division: apiPatient.division || '',
         employeeType: normalizedEmployeeType,
         nonnpaType: apiPatient.nonnpa_type || '',
@@ -869,6 +927,7 @@ function PatientsListPageContent() {
         blood_group: editForm.bloodGroup.trim() ? editForm.bloodGroup : '',
         genotype: editForm.genotype.trim() ? editForm.genotype : '',
         location: editForm.location.trim(),
+        location_clinic: editForm.clinicFacilityId ? Number(editForm.clinicFacilityId) : null,
         division: editForm.division.trim(),
         employee_type: editForm.employeeType.trim()
           ? editForm.employeeType.charAt(0).toUpperCase() + editForm.employeeType.slice(1).toLowerCase()
@@ -1014,10 +1073,10 @@ function PatientsListPageContent() {
                       </SelectContent>
                     </Select>
                     <Select value={locationFilter} onValueChange={setLocationFilter}>
-                      <SelectTrigger className="w-[180px]"><SelectValue placeholder="Location" /></SelectTrigger>
+                      <SelectTrigger className="w-[180px]"><SelectValue placeholder="Work Location" /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="all">All Locations</SelectItem>
-                        {locationOptions.map((l) => (
+                        <SelectItem value="all">All Work Locations</SelectItem>
+                        {workLocationOptions.map((l) => (
                           <SelectItem key={l.value} value={l.value}>{l.label}</SelectItem>
                         ))}
                       </SelectContent>
@@ -1123,7 +1182,7 @@ function PatientsListPageContent() {
                               </Button>
                               {(isAdminUser ||
                                 (canManagePatientLifecycleActions &&
-                                  (patient.category === 'Employee' || patient.category === 'Retiree'))) && (
+                                  (patient.category === 'Employee' || patient.category === 'Retiree' || isCsrPatient(patient)))) && (
                                 <DropdownMenu>
                                   <DropdownMenuTrigger asChild>
                                     <Button variant="ghost" size="sm" className="h-7 w-7 p-0" title="More actions">
@@ -1151,11 +1210,18 @@ function PatientsListPageContent() {
                                         Convert to CSR
                                       </DropdownMenuItem>
                                     )}
+                                    {canManagePatientLifecycleActions && isCsrPatient(patient) && (
+                                      <DropdownMenuItem onClick={() => openEmployeeConversion(patient)}>
+                                        <UserCheck className="h-4 w-4 mr-2" />
+                                        Convert to Employee
+                                      </DropdownMenuItem>
+                                    )}
                                     {isAdminUser && (
                                       <>
                                         {(canManagePatientLifecycleActions &&
                                           (patient.category === 'Employee' ||
-                                            patient.category === 'Retiree')) && (
+                                            patient.category === 'Retiree' ||
+                                            isCsrPatient(patient))) && (
                                           <DropdownMenuSeparator />
                                         )}
                                         <DropdownMenuItem onClick={() => openMergeDialog(patient)}>
@@ -1380,7 +1446,11 @@ function PatientsListPageContent() {
           onPhotoSelect={handlePhotoSelect}
           onRemovePhoto={handleRemovePhoto}
           canEditPersonalNumberField={canEditPersonalNumberField}
-          locationOptions={locationOptions}
+          workLocationOptions={workLocationOptions}
+          workLocationsLoading={workLocationsLoading}
+          clinicOptions={clinicOptions}
+          clinicsLoading={clinicsLoading}
+          clinicsError={clinicsError}
           isSubmitting={isSubmitting}
           onSave={() => void handleSaveEdit()}
         />
@@ -1569,6 +1639,124 @@ function PatientsListPageContent() {
                   <>
                     <UserPlus className="h-4 w-4 mr-2" />
                     Convert to CSR
+                  </>
+                )}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        {/* Convert to Employee Dialog */}
+        <AlertDialog open={isEmployeeConversionOpen} onOpenChange={setIsEmployeeConversionOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle className="flex items-center gap-2">
+                <UserCheck className="h-5 w-5 text-teal-600" />
+                Convert to Employee
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {patientToConvertEmployee
+                  ? `Convert ${patientToConvertEmployee.name} from CSR to Employee?`
+                  : 'Convert this CSR patient to Employee?'}
+              </AlertDialogDescription>
+              {patientToConvertEmployee && (
+                <div className="space-y-3">
+                  <div className="bg-teal-50 dark:bg-teal-900/20 border border-teal-200 dark:border-teal-800 rounded-lg p-3">
+                    <p className="text-sm text-teal-800 dark:text-teal-200">
+                      <strong>What happens:</strong>
+                    </p>
+                    <ul className="text-sm text-teal-700 dark:text-teal-300 mt-2 space-y-1">
+                      <li>• Patient category changes from "NonNPA (CSR)" to "Employee"</li>
+                      <li>• Personal number is required</li>
+                      <li>• Patient ID will update (NN-CSR-XX → E-{employeePersonalNumber.trim() || 'PN'} format)</li>
+                      <li>• All existing visits, admissions, and medical records are preserved</li>
+                    </ul>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="employee-personal-number">Personal Number</Label>
+                    <Input
+                      id="employee-personal-number"
+                      placeholder="Enter personal number (e.g. A1234)"
+                      value={employeePersonalNumber}
+                      onChange={(e) => setEmployeePersonalNumber(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Employee Type</Label>
+                    <Select value={employeeType} onValueChange={setEmployeeType}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select type" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {EMPLOYEE_TYPES.map((type) => (
+                          <SelectItem key={type} value={type}>
+                            {type}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Division</Label>
+                    <Select
+                      value={employeeDivision || undefined}
+                      onValueChange={(v) => setEmployeeDivision(v === 'not-specified' ? '' : v)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select division" />
+                      </SelectTrigger>
+                      <SelectContent className="max-h-[250px]">
+                        <SelectItem value="not-specified">Unspecified</SelectItem>
+                        {NPA_DIVISIONS.map((div) => (
+                          <SelectItem key={div} value={div}>
+                            {div}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Location</Label>
+                    <Select
+                      value={employeeLocation || undefined}
+                      onValueChange={(v) => setEmployeeLocation(v === 'not-specified' ? '' : v)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select location" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="not-specified">Unspecified</SelectItem>
+                        {workLocationOptions
+                          .filter((l) => l.value !== 'all')
+                          .map((l) => (
+                            <SelectItem key={l.value} value={l.value}>
+                              {l.label}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel onClick={() => setIsEmployeeConversionOpen(false)}>
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                onClick={handleEmployeeConversion}
+                disabled={convertingToEmployee || !employeePersonalNumber.trim()}
+                className="bg-teal-600 hover:bg-teal-700"
+              >
+                {convertingToEmployee ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Converting...
+                  </>
+                ) : (
+                  <>
+                    <UserCheck className="h-4 w-4 mr-2" />
+                    Convert to Employee
                   </>
                 )}
               </AlertDialogAction>

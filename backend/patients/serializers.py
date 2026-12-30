@@ -29,6 +29,12 @@ class PatientSerializer(serializers.ModelSerializer):
     )
     created_by_name = serializers.SerializerMethodField()
     updated_by_name = serializers.SerializerMethodField()
+    location_clinic_name = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_location_clinic_name(self, obj):
+        clinic = getattr(obj, 'location_clinic', None)
+        return clinic.name if clinic else None
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_created_by_name(self, obj):
@@ -55,7 +61,7 @@ class PatientSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'patient_id', 'category', 'title', 'surname', 'first_name', 'middle_name',
             'full_name', 'gender', 'date_of_birth', 'age', 'age_display', 'marital_status', 'religion', 'tribe', 'occupation', 'photo',
-            'personal_number', 'employee_type', 'division', 'location', 'location_clinic',
+            'personal_number', 'employee_type', 'division', 'location', 'location_clinic', 'location_clinic_name',
             'nonnpa_type', 'dependent_type', 'principal_staff',
             'email', 'phone', 'state_of_residence', 'residential_address',
             'state_of_origin', 'lga', 'permanent_address',
@@ -87,25 +93,9 @@ class PatientSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(str(exc)) from exc
         return value
 
-    def _resolve_location_clinic(self, location_str):
-        """Resolve location_clinic from facility name or numeric facility id."""
-        if not location_str:
-            return None
-        try:
-            from organization.utils import resolve_facility_from_location_value
-
-            return resolve_facility_from_location_value(location_str)
-        except Exception:
-            return None
-
     def create(self, validated_data):
         validated_data.pop('clear_photo', None)
         records_note = (validated_data.pop('records_note', None) or '').strip()
-        location_str = validated_data.get('location')
-        if location_str and validated_data.get('location_clinic') is None:
-            clinic = self._resolve_location_clinic(location_str)
-            if clinic:
-                validated_data['location_clinic'] = clinic
         patient = super().create(validated_data)
         if records_note:
             request = self.context.get('request')
@@ -135,10 +125,6 @@ class PatientSerializer(serializers.ModelSerializer):
             instance.photo.delete(save=False)
             validated_data['photo'] = None
 
-        location_str = validated_data.get('location', instance.location)
-        if location_str and 'location_clinic' not in validated_data:
-            clinic = self._resolve_location_clinic(location_str)
-            validated_data['location_clinic'] = clinic
         return super().update(instance, validated_data)
     
     def validate(self, attrs):
@@ -202,6 +188,7 @@ class PatientListSerializer(serializers.ModelSerializer):
     principal_staff_full_name = serializers.SerializerMethodField()
     principal_staff_patient_id = serializers.SerializerMethodField()
     principal_staff_category = serializers.SerializerMethodField()
+    location_clinic_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Patient
@@ -209,9 +196,9 @@ class PatientListSerializer(serializers.ModelSerializer):
             'id', 'patient_id', 'category', 'surname', 'first_name', 'full_name', 'gender', 'age',
             'age_display', 'date_of_birth', 'personal_number', 'phone', 'email', 'blood_group', 'is_active', 'created_at', 'photo',
             'total_visits', 'last_visit_at',
-            'dependent_type', 'principal_staff', 'nok_relationship',
+            'nonnpa_type', 'dependent_type', 'principal_staff', 'nok_relationship',
             'principal_staff_full_name', 'principal_staff_patient_id', 'principal_staff_category',
-            'employee_type', 'location', 'division',
+            'employee_type', 'location', 'division', 'location_clinic', 'location_clinic_name',
         ]
         read_only_fields = ['id', 'patient_id', 'created_at', 'age']
 
@@ -243,6 +230,11 @@ class PatientListSerializer(serializers.ModelSerializer):
         if p is None:
             return ''
         return p.category or ''
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_location_clinic_name(self, obj):
+        clinic = getattr(obj, 'location_clinic', None)
+        return clinic.name if clinic else None
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_photo(self, obj):

@@ -20,6 +20,7 @@ SENSITIVE_CAPABILITY_IDS: frozenset[str] = frozenset(
         "patient_convert_csr",
         "patient_promote_officer",
         "patient_convert_retiree",
+        "patient_convert_employee",
         "annual_checkup_programme_edit",
         "annual_checkup_programme_catalog_admin",
         "notification_routing_manage",

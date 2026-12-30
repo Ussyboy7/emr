@@ -26,6 +26,7 @@ import {
   CheckCircle2, Clock, Loader2, Plus, X, AlertTriangle, Search
 } from 'lucide-react';
 import { getLocationOptionsPlaceholder, useLocationOptions } from '@/hooks/use-location-options';
+import { getWorkLocationOptionsPlaceholder, useWorkLocationOptions } from '@/hooks/use-work-location-options';
 import {
   NPA_DIVISIONS,
   NON_NPA_TYPES,
@@ -59,7 +60,8 @@ export default function NewPatientPage() {
   const router = useRouter();
   const { ready, handleAuthError } = useMedicalRecordsPageAuth();
   const searchParams = useSearchParams();
-  const { locations: locationOptions, loading: locationsLoading, error: locationsError } = useLocationOptions();
+  const { locations: clinicOptions, loading: clinicsLoading, error: clinicsError } = useLocationOptions();
+  const { locations: workLocationOptions, loading: workLocationsLoading } = useWorkLocationOptions();
   const [patientCategory, setPatientCategory] = useState<'employee' | 'retiree' | 'nonnpa' | 'dependent'>('employee');
   const [currentStep, setCurrentStep] = useState<FormStep>('personal');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -87,6 +89,8 @@ export default function NewPatientPage() {
     personalNumber: '', title: '', surname: '', firstName: '', middleName: '',
     gender: '', dateOfBirth: '', maritalStatus: '', religion: '', tribe: '', occupation: '',
     isFirstTimePatient: false,
+    // Clinic / Facility (applies to all categories)
+    clinicFacility: '',
     // Work Information (Employee/Retiree)
     employeeType: '', division: '', location: '',
     // NonNPA Information
@@ -269,9 +273,13 @@ export default function NewPatientPage() {
 
   const availableLGAs = NIGERIA_STATES_AND_LGAS.find(s => s.name === formData.stateOfOrigin)?.lgas || [];
   const showWorkInfo = patientCategory === 'employee' || patientCategory === 'retiree';
-  const showEmployeeWorkFields = patientCategory === 'employee'; // Only employees need Type, Division, Location
+  const showEmployeeWorkFields = patientCategory === 'employee'; // Only employees need Type, Division, Work Location
   const showNonNPAType = patientCategory === 'nonnpa';
   const showDependentType = patientCategory === 'dependent';
+  const selectedClinicLabel = useMemo(
+    () => clinicOptions.find((c) => String(c.id) === formData.clinicFacility)?.label || '',
+    [clinicOptions, formData.clinicFacility],
+  );
 
   // Calculate form completion percentage
   const completionPercentage = useMemo(() => {
@@ -556,6 +564,11 @@ export default function NewPatientPage() {
         if (t) payload.title = t;
       }
 
+      // Clinic / Facility is independent of category and work location.
+      if (formData.clinicFacility) {
+        payload.location_clinic = Number(formData.clinicFacility);
+      }
+
       // Category-specific fields
       if (patientCategory === 'employee' || patientCategory === 'retiree') {
         payload.personal_number = formData.personalNumber.trim();
@@ -741,6 +754,7 @@ export default function NewPatientPage() {
       personalNumber: '', title: '', surname: '', firstName: '', middleName: '',
       gender: '', dateOfBirth: '', maritalStatus: '', religion: '', tribe: '', occupation: '',
       isFirstTimePatient: false,
+      clinicFacility: '',
       employeeType: '', division: '', location: '',
       nonNPAType: '',
       dependentType: '', principalStaffId: '',
@@ -1042,6 +1056,16 @@ export default function NewPatientPage() {
 
                   {/* Work Information Tab */}
                   <TabsContent value="work" className="space-y-4 pt-4">
+                    <div className="space-y-2">
+                      <Label>Clinic / Facility</Label>
+                      <Select value={formData.clinicFacility} onValueChange={(v) => handleInputChange('clinicFacility', v)} disabled={clinicOptions.length === 0}>
+                        <SelectTrigger><SelectValue placeholder={getLocationOptionsPlaceholder({ loading: clinicsLoading, error: clinicsError, locations: clinicOptions })} /></SelectTrigger>
+                        <SelectContent>
+                          {clinicOptions.map((loc) => <SelectItem key={String(loc.id)} value={String(loc.id)}>{loc.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">Clinic where the patient receives care. This is separate from work location.</p>
+                    </div>
                     {showEmployeeWorkFields && (
                       <>
                         <div className="space-y-2">
@@ -1063,11 +1087,11 @@ export default function NewPatientPage() {
                           </Select>
                         </div>
                         <div className="space-y-2">
-                          <Label>Location *</Label>
-                          <Select value={formData.location} onValueChange={(v) => handleInputChange('location', v)} disabled={locationOptions.length === 0}>
-                            <SelectTrigger><SelectValue placeholder={getLocationOptionsPlaceholder({ loading: locationsLoading, error: locationsError, locations: locationOptions })} /></SelectTrigger>
+                          <Label>Work Location *</Label>
+                          <Select value={formData.location} onValueChange={(v) => handleInputChange('location', v)} disabled={workLocationOptions.length === 0}>
+                            <SelectTrigger><SelectValue placeholder={getWorkLocationOptionsPlaceholder({ loading: workLocationsLoading, locations: workLocationOptions })} /></SelectTrigger>
                             <SelectContent>
-                              {locationOptions.map((loc) => <SelectItem key={loc.value} value={loc.value}>{loc.label}</SelectItem>)}
+                              {workLocationOptions.map((loc) => <SelectItem key={loc.value} value={loc.value}>{loc.label}</SelectItem>)}
                             </SelectContent>
                           </Select>
                         </div>
@@ -1078,7 +1102,7 @@ export default function NewPatientPage() {
                       <div className="p-4 rounded-lg bg-muted/50 border border-muted">
                         <p className="text-sm text-muted-foreground">
                           <span className="font-medium text-foreground">Retiree Status:</span> This patient is registered as a retiree. 
-                          Work-related fields (Type, Division, Location) are not required for retirees.
+                          Work-related fields (Type, Division, Work Location) are not required for retirees.
                         </p>
                       </div>
                     )}
@@ -1095,11 +1119,11 @@ export default function NewPatientPage() {
                           </Select>
                         </div>
                         <div className="space-y-2">
-                          <Label>Location</Label>
-                          <Select value={formData.location} onValueChange={(v) => handleInputChange('location', v)} disabled={locationOptions.length === 0}>
-                            <SelectTrigger><SelectValue placeholder={getLocationOptionsPlaceholder({ loading: locationsLoading, error: locationsError, locations: locationOptions })} /></SelectTrigger>
+                          <Label>Work Location</Label>
+                          <Select value={formData.location} onValueChange={(v) => handleInputChange('location', v)} disabled={workLocationOptions.length === 0}>
+                            <SelectTrigger><SelectValue placeholder={getWorkLocationOptionsPlaceholder({ loading: workLocationsLoading, locations: workLocationOptions })} /></SelectTrigger>
                             <SelectContent>
-                              {locationOptions.map((loc) => <SelectItem key={loc.value} value={loc.value}>{loc.label}</SelectItem>)}
+                              {workLocationOptions.map((loc) => <SelectItem key={loc.value} value={loc.value}>{loc.label}</SelectItem>)}
                             </SelectContent>
                           </Select>
                         </div>
@@ -1885,6 +1909,12 @@ export default function NewPatientPage() {
                       <span className="font-medium">{calculateAge}</span>
                     </div>
                   )}
+                  {selectedClinicLabel && (
+                    <div className="flex items-start justify-between">
+                      <span className="text-muted-foreground">Clinic / Facility</span>
+                      <span className="font-medium text-right max-w-[150px] truncate">{selectedClinicLabel}</span>
+                    </div>
+                  )}
                   {showEmployeeWorkFields && (
                     <>
                       <Separator />
@@ -1904,7 +1934,7 @@ export default function NewPatientPage() {
                       )}
                       {formData.location?.trim() && (
                         <div className="flex items-start justify-between">
-                          <span className="text-muted-foreground">Location</span>
+                          <span className="text-muted-foreground">Work Location</span>
                           <span className="font-medium capitalize">{formData.location}</span>
                         </div>
                       )}

@@ -30,6 +30,8 @@ import {
   EMPLOYEE_TYPES,
   NIGERIA_STATES_AND_LGAS,
 } from '@/lib/constants/patient';
+import { getLocationOptionsPlaceholder, type LocationOption } from '@/hooks/use-location-options';
+import { getWorkLocationOptionsPlaceholder, type WorkLocationOption } from '@/hooks/use-work-location-options';
 import {
   Edit,
   X,
@@ -67,6 +69,7 @@ export type EditPatientFormState = {
   bloodGroup: string;
   genotype: string;
   location: string;
+  clinicFacilityId: string;
   division: string;
   employeeType: string;
   nonnpaType: string;
@@ -103,8 +106,6 @@ type PatientLike = {
   name: string;
   category: string;
 };
-
-type LocationOption = { value: string; label: string };
 
 type EditTab = 'personal' | 'work' | 'contact' | 'medical';
 
@@ -147,7 +148,11 @@ type Props = {
   onPhotoSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onRemovePhoto: () => void;
   canEditPersonalNumberField: boolean;
-  locationOptions: LocationOption[];
+  workLocationOptions: WorkLocationOption[];
+  workLocationsLoading: boolean;
+  clinicOptions: LocationOption[];
+  clinicsLoading: boolean;
+  clinicsError: string | null;
   isSubmitting: boolean;
   onSave: () => void;
 };
@@ -166,7 +171,11 @@ export function EditPatientDialog({
   onPhotoSelect,
   onRemovePhoto,
   canEditPersonalNumberField,
-  locationOptions,
+  workLocationOptions,
+  workLocationsLoading,
+  clinicOptions,
+  clinicsLoading,
+  clinicsError,
   isSubmitting,
   onSave,
 }: Props) {
@@ -458,6 +467,28 @@ export function EditPatientDialog({
                 </TabsContent>
 
                 <TabsContent value="work" className="space-y-4 pt-4">
+                  <div className="space-y-2">
+                    <Label>Clinic / Facility</Label>
+                    <Select
+                      value={editForm.clinicFacilityId || undefined}
+                      onValueChange={(v) => patch({ clinicFacilityId: v === 'not-specified' ? '' : v })}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder={getLocationOptionsPlaceholder({ loading: clinicsLoading, error: clinicsError, locations: clinicOptions })} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="not-specified">Not set</SelectItem>
+                        {clinicOptions.map((c) => (
+                          <SelectItem key={String(c.id)} value={String(c.id)}>
+                            {c.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      Clinic where the patient receives care. This is separate from work location.
+                    </p>
+                  </div>
                   {isEmployee && (
                     <>
                       <div className="space-y-2">
@@ -503,7 +534,7 @@ export function EditPatientDialog({
                         </Select>
                       </div>
                       <div className="space-y-2">
-                        <Label>Location</Label>
+                        <Label>Work Location</Label>
                         <Select
                           value={editForm.location || undefined}
                           onValueChange={(v) =>
@@ -511,17 +542,15 @@ export function EditPatientDialog({
                           }
                         >
                           <SelectTrigger>
-                            <SelectValue placeholder="Select location" />
+                            <SelectValue placeholder={getWorkLocationOptionsPlaceholder({ loading: workLocationsLoading, locations: workLocationOptions })} />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="not-specified">Unspecified</SelectItem>
-                            {locationOptions
-                              .filter((l) => l.value !== 'all')
-                              .map((l) => (
-                                <SelectItem key={l.value} value={l.value}>
-                                  {l.label}
-                                </SelectItem>
-                              ))}
+                            {workLocationOptions.map((l) => (
+                              <SelectItem key={l.value} value={l.value}>
+                                {l.label}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       </div>
@@ -532,7 +561,7 @@ export function EditPatientDialog({
                     <div className="p-4 rounded-lg bg-muted/50 border border-muted">
                       <p className="text-sm text-muted-foreground">
                         <span className="font-medium text-foreground">Retiree Status:</span> Work-related
-                        fields (Type, Division, Location) are not required for retirees.
+                        fields (Type, Division, Work Location) are not required for retirees.
                       </p>
                     </div>
                   )}
@@ -561,7 +590,7 @@ export function EditPatientDialog({
                         </Select>
                       </div>
                       <div className="space-y-2">
-                        <Label>Location</Label>
+                        <Label>Work Location</Label>
                         <Select
                           value={editForm.location || undefined}
                           onValueChange={(v) =>
@@ -569,17 +598,15 @@ export function EditPatientDialog({
                           }
                         >
                           <SelectTrigger>
-                            <SelectValue placeholder="Select location" />
+                            <SelectValue placeholder={getWorkLocationOptionsPlaceholder({ loading: workLocationsLoading, locations: workLocationOptions })} />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="not-specified">Unspecified</SelectItem>
-                            {locationOptions
-                              .filter((l) => l.value !== 'all')
-                              .map((l) => (
-                                <SelectItem key={l.value} value={l.value}>
-                                  {l.label}
-                                </SelectItem>
-                              ))}
+                            {workLocationOptions.map((l) => (
+                              <SelectItem key={l.value} value={l.value}>
+                                {l.label}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       </div>

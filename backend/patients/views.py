@@ -558,7 +558,7 @@ class PatientViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         # any clinic, so the master list, counts, and retrieve are intentionally NOT
         # clinic-scoped. Clinic attribution (home clinic) is informational only; see
         # scope_queryset usage on visit/vitals sub-actions for per-clinic gating.
-        queryset = queryset.select_related('principal_staff', 'created_by', 'updated_by')
+        queryset = queryset.select_related('principal_staff', 'created_by', 'updated_by', 'location_clinic')
         if self.action == 'list':
             latest_visit = Visit.objects.filter(patient=OuterRef('pk')).order_by(
                 '-date', '-time', '-created_at'
@@ -958,6 +958,122 @@ class PatientViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
             'patient': serializer.data,
             'dependents_converted': dependent_count,
         })
+
+    @extend_schema(
+        tags=["Patients"],
+        summary="Convert CSR to employee",
+        description="Convert a CSR (NonNPA) patient to Employee. The same patient record and all visits are kept.",
+    )
+    @action(detail=True, methods=['patch'], url_path='convert-to-employee')
+    def convert_to_employee(self, request, pk=None):
+        """Convert a CSR (NonNPA) patient to Employee on the same record."""
+        if not can_manage_patient_lifecycle(request.user):
+            raise PermissionDenied(
+                'Only system administrators or department heads/deputies can convert CSR patients to Employee.'
+            )
+        patient = self.get_object()
+        if patient.category != 'nonnpa' or (patient.nonnpa_type or '').strip().upper() != 'CSR':
+            return Response(
+                {'error': 'Only CSR patients can be converted to Employee.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        personal_number = str(request.data.get('personal_number') or '').strip()
+        if not personal_number:
+            return Response(
+                {'error': 'Personal number is required to convert to Employee.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_employee_type = str(request.data.get('employee_type') or 'Staff').strip()
+        employee_type = {'staff': 'Staff', 'officer': 'Officer'}.get(raw_employee_type.lower())
+        if not employee_type:
+            return Response(
+                {'error': 'Employee type must be Staff or Officer.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        division = str(request.data.get('division') or '').strip() or None
+        location = str(request.data.get('location') or '').strip() or None
+
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from .validators import validate_personal_number_uniqueness
+
+        try:
+            validate_personal_number_uniqueness(
+                personal_number, patient_id=patient.id, category='employee'
+            )
+        except DjangoValidationError as e:
+            message = (
+                e.message_dict.get('personal_number', [str(e)])[0]
+                if hasattr(e, 'message_dict')
+                else str(e)
+            )
+            return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+
+        location_clinic = None
+        if location:
+            try:
+                from organization.utils import resolve_facility_from_location_value
+
+                location_clinic = resolve_facility_from_location_value(location)
+            except Exception:
+                location_clinic = None
+
+        old_values = {
+            'category': patient.category,
+            'patient_id': patient.patient_id,
+            'nonnpa_type': patient.nonnpa_type,
+            'personal_number': patient.personal_number,
+            'employee_type': patient.employee_type,
+            'division': patient.division,
+            'location': patient.location,
+        }
+
+        try:
+            with transaction.atomic():
+                patient.category = 'employee'
+                patient.nonnpa_type = None
+                patient.personal_number = personal_number
+                patient.employee_type = employee_type
+                patient.division = division
+                patient.location = location
+                if location is not None:
+                    patient.location_clinic = location_clinic
+                patient.updated_by = request.user
+                patient.save()
+        except DjangoValidationError as e:
+            if hasattr(e, 'message_dict'):
+                raw = e.message_dict.get('patient_id', e.messages)
+                message = raw[0] if isinstance(raw, list) else str(raw)
+            else:
+                message = str(e)
+            return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+
+        AuditService.log_patient_action(
+            user=request.user,
+            action='convert_to_employee',
+            patient=patient,
+            module='medical_records',
+            description=(
+                f'Converted {patient.get_full_name()} from CSR to Employee '
+                f'(PN: {patient.personal_number}, patient ID: {patient.patient_id})'
+            ),
+            old_values=old_values,
+            new_values={
+                'category': patient.category,
+                'patient_id': patient.patient_id,
+                'nonnpa_type': patient.nonnpa_type,
+                'personal_number': patient.personal_number,
+                'employee_type': patient.employee_type,
+                'division': patient.division,
+                'location': patient.location,
+            },
+            request=request,
+        )
+
+        serializer = self.get_serializer(patient)
+        return Response({'patient': serializer.data})
 
     @extend_schema(tags=["Patients"], summary="Merge", description="Merge this patient INTO another patient (the loser is tombstoned).")
     @action(detail=True, methods=['post'], url_path='merge')

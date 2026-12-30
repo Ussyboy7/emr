@@ -11,6 +11,7 @@ CAPABILITY_CATALOG: tuple[tuple[str, str, str, str], ...] = (
     ("patient_convert_csr", "Convert retiree to CSR", "Medical Records", "Retiree category → CSR"),
     ("patient_promote_officer", "Promote staff to officer", "Medical Records", "Employee staff type → officer"),
     ("patient_convert_retiree", "Convert employee to retiree", "Medical Records", "Employee category → retiree"),
+    ("patient_convert_employee", "Convert CSR to employee", "Medical Records", "CSR category → employee"),
     ("annual_checkup_programme_edit", "Edit annual check-up programme", "Administration", "PATCH programme defaults and catalog"),
     ("annual_checkup_programme_catalog_admin", "Full programme catalog (incl. inactive)", "Administration", "View inactive catalog entries"),
     ("notification_routing_manage", "Manage notification routing", "Administration", "Edit notification routing matrix"),
@@ -69,6 +70,7 @@ PAGE_API_FAMILIES: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("patients/{id}/merge/", "POST", "Requires patient_merge"),
         ("patients/{id}/unmerge/", "POST", "Requires patient_unmerge"),
         ("patients/{id}/convert-to-csr/", "PATCH", "Requires patient_convert_csr"),
+        ("patients/{id}/convert-to-employee/", "PATCH", "Requires patient_convert_employee"),
         ("patients/{id}/promote/", "PATCH", "Requires patient_promote_officer"),
     ),
     "/admin/annual-checkup-programme": (

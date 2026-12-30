@@ -9,6 +9,18 @@ export interface WorkLocationOption {
   id: number;
 }
 
+export function getWorkLocationOptionsPlaceholder({
+  loading,
+  locations,
+}: {
+  loading: boolean;
+  locations: WorkLocationOption[];
+}): string {
+  if (loading) return 'Loading work locations…';
+  if (locations.length === 0) return 'No work locations — add them in Admin';
+  return 'Select work location';
+}
+
 export function useWorkLocationOptions() {
   const [locations, setLocations] = useState<WorkLocationOption[]>([]);
   const [loading, setLoading] = useState(true);
