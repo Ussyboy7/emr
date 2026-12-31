@@ -452,9 +452,18 @@ function DispensaryRequestsPageContent() {
                   <p className="font-medium mb-2">Request: {selectedRequest.request_id}</p>
                   <div className="space-y-1 text-xs">
                     {(selectedRequest.items || []).map((item: any, idx: number) => (
-                      <div key={idx} className="flex justify-between">
-                        <span>{item.medication_name}</span>
-                        <span className="font-medium">{formatPackDisplay(Number(item.fulfilled_quantity || item.quantity), packSizeForRequestItem(item, Object.values(medicationCache)))}</span>
+                      <div key={idx} className="space-y-1">
+                        <div className="flex justify-between gap-3">
+                          <span className="font-medium">{item.generic_name || item.medication_name}</span>
+                          <span className="font-medium">{formatPackDisplay(Number(item.fulfilled_quantity || item.quantity), packSizeForRequestItem(item, Object.values(medicationCache)))}</span>
+                        </div>
+                        {(item.issued_lines || []).map((line: any) => (
+                          <p key={line.id} className="text-[11px] text-muted-foreground pl-2">
+                            Brand: {line.medication_name}
+                            {line.batch_number ? ` · Batch ${line.batch_number}` : ""}
+                            {` · ${formatPackDisplay(Number(line.quantity || 0), null)}`}
+                          </p>
+                        ))}
                       </div>
                     ))}
                   </div>

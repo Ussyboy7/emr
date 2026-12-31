@@ -217,16 +217,28 @@ export interface Dispense {
   location_clinic_name?: string;
 }
 
+export interface StockRequestIssuedLine {
+  id: number;
+  medication?: number;
+  medication_name?: string;
+  batch_number?: string;
+  expiry_date?: string | null;
+  quantity: number | string;
+}
+
 export interface StockRequestItem {
   id?: number;
   request?: number;
-  medication: number;
+  medication?: number | null;
+  generic?: number | null;
+  generic_name?: string;
   medication_name?: string;
   medication_pack_size?: number | null;
   quantity: number;
   unit?: string;
   fulfilled_quantity?: number;
   notes?: string;
+  issued_lines?: StockRequestIssuedLine[];
 }
 
 export interface StockRequest {
@@ -1201,7 +1213,7 @@ class PharmacyService {
   async createNursingStockRequest(data: {
     notes?: string;
     items: Array<{
-      medication: number;
+      generic: number;
       quantity: number;
       notes?: string;
     }>;
@@ -1213,12 +1225,28 @@ class PharmacyService {
         to_location: PHARMACY_LOCATIONS.WARD_CARE,
         notes: data.notes || '',
         items: data.items.map((i) => ({
-          medication: i.medication,
+          generic: i.generic,
           quantity: i.quantity,
           notes: i.notes || '',
         })),
       }),
     });
+  }
+
+  /** Active generic medications for ward requests (search by generic name). */
+  async getNursingGenerics(params: {
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<{ results: GenericMedication[]; count: number }> {
+    const query = buildQueryString({
+      search: params.search,
+      page: params.page,
+      page_size: params.page_size,
+    });
+    return apiFetch<{ results: GenericMedication[]; count: number }>(
+      `/pharmacy/medications/nursing-generics/${query}`
+    );
   }
 
   async approveStockRequest(id: number): Promise<StockRequest> {
@@ -1254,9 +1282,13 @@ class PharmacyService {
     };
   }
 
-  async fulfillStockRequest(id: number): Promise<{ request: StockRequest; issue: StockIssue }> {
+  async fulfillStockRequest(
+    id: number,
+    issuances?: Array<{ item: number; inventory_item: number; quantity: number }>,
+  ): Promise<{ request: StockRequest; issue: StockIssue }> {
     return apiFetch<{ request: StockRequest; issue: StockIssue }>(`/pharmacy/stock-requests/${id}/fulfill/`, {
       method: 'POST',
+      body: JSON.stringify(issuances && issuances.length > 0 ? { issuances } : {}),
     });
   }
 

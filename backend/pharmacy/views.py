@@ -577,6 +577,31 @@ class MedicationViewSet(viewsets.ModelViewSet):
         ser = MedicationSerializer(qs, many=True)
         return Response(ser.data)
 
+    @extend_schema(
+        tags=["Pharmacy"],
+        summary="Nursing requisition generics",
+        description=(
+            "Active generic medications that have at least one active brand, "
+            "searchable by generic name."
+        ),
+    )
+    @action(detail=False, methods=["get"], url_path="nursing-generics")
+    def nursing_generics(self, request):
+        qs = GenericMedication.objects.filter(
+            is_active=True, brands__is_active=True
+        ).distinct()
+        term = (request.query_params.get("search") or "").strip()
+        if term:
+            qs = qs.filter(
+                Q(name__icontains=term) | Q(active_ingredient__icontains=term)
+            )
+        qs = qs.order_by("name")
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            ser = GenericMedicationSerializer(page, many=True)
+            return self.get_paginated_response(ser.data)
+        return Response(GenericMedicationSerializer(qs, many=True).data)
+
     @extend_schema(tags=["Pharmacy"], summary="Store stock stats")
     @action(detail=False, methods=["get"], url_path="store-stock-stats")
     def store_stock_stats(self, request):
@@ -2872,7 +2897,12 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                 pass
         return qs.select_related(
             "location_clinic", "requested_by", "confirmed_by"
-        ).prefetch_related("items__medication")
+        ).prefetch_related(
+            "items__medication",
+            "items__generic",
+            "items__issue_lines__medication",
+            "items__issue_lines__source_inventory_item",
+        )
     
     def get_object(self):
         obj = super().get_object()
@@ -3096,34 +3126,176 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         issue = None
         lines_created = 0
         unfulfilled_items = []
-        
+        items = list(
+            stock_request.items.select_related("medication", "generic").all()
+        )
+
+        # Optional manual issuances for generic requests:
+        # [{ item: <request item id>, inventory_item: <batch id>, quantity: <units> }]
+        raw_issuances = request.data.get("issuances") or []
+        if not isinstance(raw_issuances, list):
+            return Response(
+                {"error": "issuances must be a list."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        issuance_by_item = {}
+        for row in raw_issuances:
+            if not isinstance(row, dict):
+                return Response(
+                    {"error": "Each issuance needs item, inventory_item and quantity."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                item_id = int(row.get("item"))
+                inv_id = int(row.get("inventory_item"))
+                qty = Decimal(str(row.get("quantity")))
+            except (TypeError, ValueError, InvalidOperation):
+                return Response(
+                    {"error": "Each issuance needs item, inventory_item and quantity."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if qty <= 0:
+                return Response(
+                    {"error": "Issued quantity must be more than 0."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if item_id in issuance_by_item:
+                return Response(
+                    {"error": "Each request item can be issued once per request."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            issuance_by_item[item_id] = {
+                "inventory_item": inv_id,
+                "quantity": qty,
+            }
+
+        valid_item_ids = {item.id for item in items}
+        if any(item_id not in valid_item_ids for item_id in issuance_by_item):
+            return Response(
+                {"error": "issuances includes an item that is not on this request."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        missing_items = []
+        prepared_inventory = {}
+        today = timezone.now().date()
+        for item in items:
+            remaining_needed = item.quantity - item.fulfilled_quantity
+            if remaining_needed <= 0:
+                continue
+            label = (
+                item.generic.name
+                if item.generic_id
+                else (item.medication.name if item.medication_id else "item")
+            )
+            issuance = issuance_by_item.get(item.id)
+            if item.medication_id is None and issuance is None:
+                missing_items.append(item)
+                continue
+            if not issuance:
+                continue
+            if issuance["quantity"] > remaining_needed:
+                return Response(
+                    {
+                        "error": (
+                            f"Selected quantity for {label} is more than the "
+                            f"remaining request ({remaining_needed})."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            inv_item = (
+                MedicationInventory.objects.select_for_update()
+                .select_related("medication")
+                .filter(pk=issuance["inventory_item"])
+                .first()
+            )
+            if inv_item is None or (
+                (inv_item.location or "").strip().lower()
+                != (stock_request.from_location or "").strip().lower()
+            ):
+                return Response(
+                    {"error": f"Selected batch for {label} is not in {stock_request.from_location}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if inv_item.expiry_date and inv_item.expiry_date <= today:
+                return Response(
+                    {"error": f"Selected batch {inv_item.batch_number} for {label} is expired."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if inv_item.quantity < issuance["quantity"]:
+                return Response(
+                    {
+                        "error": (
+                            f"Not enough stock in batch {inv_item.batch_number} for {label}. "
+                            f"Available: {inv_item.quantity} {inv_item.unit}."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if item.generic_id and inv_item.medication.generic_id != item.generic_id:
+                return Response(
+                    {"error": f"Selected brand {inv_item.medication.name} is not {label}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if item.medication_id and inv_item.medication_id != item.medication_id:
+                return Response(
+                    {"error": f"Selected brand {inv_item.medication.name} does not match the requested brand."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            prepared_inventory[item.id] = inv_item
+
+        if missing_items:
+            names = [
+                item.generic.name if item.generic_id else item.medication.name
+                for item in missing_items
+            ]
+            return Response(
+                {
+                    "error": f"Select a brand and batch to issue: {', '.join(names)}.",
+                    "missing_items": [item.id for item in missing_items],
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # Process each requested item
-        for item in stock_request.items.all():
+        for item in items:
             remaining_needed = item.quantity - item.fulfilled_quantity
             if remaining_needed <= 0:
                 continue
 
-            # Find available inventory in source location (e.g. 'Store')
-            # Locked for update so concurrent fulfills can't oversell the same batch.
-            source_inventory = list(
-                MedicationInventory.objects.select_for_update()
-                .filter(
-                    medication=item.medication,
-                    location=stock_request.from_location,
-                    quantity__gt=0,
-                    expiry_date__gt=timezone.now().date()
+            issuance = issuance_by_item.get(item.id)
+            planned = []
+            if issuance:
+                inv_item = prepared_inventory[item.id]
+                available_qty = inv_item.quantity
+                planned.append((inv_item, issuance["quantity"]))
+                qty_to_fulfill = remaining_needed - issuance["quantity"]
+            else:
+                # Find available inventory in source location (e.g. 'Store')
+                # Locked for update so concurrent fulfills can't oversell the same batch.
+                source_inventory = list(
+                    MedicationInventory.objects.select_for_update()
+                    .filter(
+                        medication=item.medication,
+                        location=stock_request.from_location,
+                        quantity__gt=0,
+                        expiry_date__gt=today
+                    )
+                    .order_by('expiry_date')  # FIFO
                 )
-                .order_by('expiry_date')  # FIFO
-            )
-            available_qty = sum((inv.quantity for inv in source_inventory), Decimal('0'))
-            
-            qty_to_fulfill = remaining_needed
-            
-            for inv_item in source_inventory:
-                if qty_to_fulfill <= 0:
-                    break
-                
-                transfer_qty = min(inv_item.quantity, qty_to_fulfill)
+                available_qty = sum((inv.quantity for inv in source_inventory), Decimal('0'))
+                qty_to_fulfill = remaining_needed
+                for inv_item in source_inventory:
+                    if qty_to_fulfill <= 0:
+                        break
+                    transfer_qty = min(inv_item.quantity, qty_to_fulfill)
+                    if transfer_qty <= 0:
+                        continue
+                    planned.append((inv_item, transfer_qty))
+                    qty_to_fulfill -= transfer_qty
+
+            for inv_item, transfer_qty in planned:
                 if transfer_qty <= 0:
                     continue
 
@@ -3150,7 +3322,8 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                     # Receipt-centric: create issue line with no destination inventory, then DispensaryReceiptLine
                     issue_line = StockIssueLine.objects.create(
                         issue=issue,
-                        medication=item.medication,
+                        request_item=item,
+                        medication=inv_item.medication,
                         source_inventory_item=inv_item,
                         destination_inventory_item=None,
                         quantity=transfer_qty
@@ -3161,7 +3334,7 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
 
                         receipt_clinic = resolve_facility(stock_request.requested_by)
                     DispensaryReceiptLine.objects.create(
-                        medication=item.medication,
+                        medication=inv_item.medication,
                         quantity=transfer_qty,
                         quantity_remaining=transfer_qty,
                         received_at=issue.issued_at,
@@ -3188,7 +3361,7 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                         dest_clinic_id = dest_clinic.id if dest_clinic else None
 
                     dest_qs = MedicationInventory.objects.select_for_update().filter(
-                        medication=item.medication,
+                        medication=inv_item.medication,
                         batch_number=inv_item.batch_number,
                         location=dest_location,
                     )
@@ -3196,16 +3369,16 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                         dest_qs = dest_qs.filter(
                             Q(location_clinic_id=dest_clinic_id) | Q(location_clinic_id__isnull=True)
                         )
-                    dest_min_stock = inv_item.min_stock_level or item.medication.min_stock_level
+                    dest_min_stock = inv_item.min_stock_level or inv_item.medication.min_stock_level
                     if not dest_min_stock and not (
                         is_central_store_location(dest_location)
                         or is_hod_store_location(dest_location)
                     ):
-                        dest_min_stock = Decimal(item.medication.pack_size or 1)
+                        dest_min_stock = Decimal(inv_item.medication.pack_size or 1)
                     dest_inv = dest_qs.order_by('id').first()
                     if dest_inv is None:
                         dest_inv = MedicationInventory.objects.create(
-                            medication=item.medication,
+                            medication=inv_item.medication,
                             batch_number=inv_item.batch_number,
                             location=dest_location,
                             location_clinic_id=dest_clinic_id,
@@ -3227,13 +3400,13 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                         dest_inv.save(update_fields=update_fields)
                     StockIssueLine.objects.create(
                         issue=issue,
-                        medication=item.medication,
+                        request_item=item,
+                        medication=inv_item.medication,
                         source_inventory_item=inv_item,
                         destination_inventory_item=dest_inv,
                         quantity=transfer_qty
                     )
                 
-                qty_to_fulfill -= transfer_qty
                 lines_created += 1
 
             # Update item fulfillment status
@@ -3242,11 +3415,17 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
             item.save()
             if qty_to_fulfill > 0:
                 unfulfilled_items.append({
-                    'medication': item.medication.name,
+                    'medication': (
+                        item.generic.name if item.generic_id else item.medication.name
+                    ),
                     'requested': str(remaining_needed),
                     'available': str(available_qty),
                     'shortfall': str(qty_to_fulfill),
-                    'reason': 'insufficient_or_expired_stock_in_source_location',
+                    'reason': (
+                        'partial_quantity_selected'
+                        if issuance
+                        else 'insufficient_or_expired_stock_in_source_location'
+                    ),
                 })
 
         # Update Request Status

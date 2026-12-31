@@ -825,7 +825,16 @@ class StockRequestItem(models.Model):
     request = models.ForeignKey(
         StockRequest, on_delete=models.CASCADE, related_name="items"
     )
-    medication = models.ForeignKey(Medication, on_delete=models.PROTECT)
+    medication = models.ForeignKey(
+        Medication, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    generic = models.ForeignKey(
+        GenericMedication,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stock_request_items",
+    )
     quantity = models.DecimalField(
         max_digits=10, decimal_places=2, validators=[MinValueValidator(0)]
     )
@@ -833,9 +842,24 @@ class StockRequestItem(models.Model):
         max_digits=10, decimal_places=2, default=0, validators=[MinValueValidator(0)]
     )
     notes = models.TextField(blank=True)
+    generic_name_snapshot = models.CharField(max_length=255, blank=True, default="")
+    medication_name_snapshot = models.CharField(max_length=255, blank=True, default="")
 
     class Meta:
         db_table = "stock_request_items"
+
+    def save(self, *args, **kwargs):
+        if not self.generic_name_snapshot:
+            if self.generic_id and self.generic:
+                self.generic_name_snapshot = (self.generic.name or "")[:255]
+            elif self.medication_id and self.medication:
+                med = self.medication
+                self.generic_name_snapshot = (
+                    getattr(med.generic, "name", "") or med.generic_name or ""
+                )[:255]
+        if not self.medication_name_snapshot and self.medication_id and self.medication:
+            self.medication_name_snapshot = (self.medication.name or "")[:255]
+        super().save(*args, **kwargs)
 
 
 class StockIssue(models.Model):
@@ -887,6 +911,13 @@ class StockIssueLine(models.Model):
 
     issue = models.ForeignKey(
         StockIssue, on_delete=models.CASCADE, related_name="lines"
+    )
+    request_item = models.ForeignKey(
+        StockRequestItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="issue_lines",
     )
     medication = models.ForeignKey(Medication, on_delete=models.PROTECT)
     source_inventory_item = models.ForeignKey(

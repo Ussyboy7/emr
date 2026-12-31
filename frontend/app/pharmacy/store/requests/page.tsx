@@ -34,6 +34,19 @@ import {
 } from "@/lib/pharmacy/stock-request-card";
 import { Send, CheckCircle2, Clock, Loader2, Zap, Search, Plus, Minus, HelpCircle, Building2 } from "lucide-react";
 
+type WardBatchOption = {
+  id: number;
+  medicationName: string;
+  batchNumber: string;
+  expiryDate: string;
+  quantity: number;
+  unit: string;
+};
+
+function isGenericWardRequest(req: StockRequest): boolean {
+  return (req.items || []).some((item) => item.generic != null);
+}
+
 export default function StoreRequestsPage() {
   const { ready, handleAuthError } = usePharmacyPageAuth();
   const [loading, setLoading] = useState(true);
@@ -48,6 +61,9 @@ export default function StoreRequestsPage() {
   const [showDetailsModal, setShowDetailsModal] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSavingQuantities, setIsSavingQuantities] = useState(false);
+  const [wardBatches, setWardBatches] = useState<Record<number, WardBatchOption[]>>({});
+  const [wardIssueDrafts, setWardIssueDrafts] = useState<Record<number, { batchId: string; quantity: string }>>({});
+  const [loadingWardBatches, setLoadingWardBatches] = useState(false);
 
   const [requestTab, setRequestTab] = useState<"dispensary" | "ward" | "hod">("dispensary");
   const [hodDirection, setHodDirection] = useState<"to_hod" | "from_hod">("to_hod");
@@ -182,6 +198,60 @@ export default function StoreRequestsPage() {
     }
   };
 
+  const loadWardBatches = useCallback(async (req: StockRequest) => {
+    const pendingItems = (req.items || []).filter(
+      (item) => item.id != null && item.generic != null && Number(item.quantity) - Number(item.fulfilled_quantity || 0) > 0,
+    );
+    if (pendingItems.length === 0) {
+      setWardBatches({});
+      setWardIssueDrafts({});
+      return;
+    }
+    setLoadingWardBatches(true);
+    try {
+      const today = todayApiDateString();
+      const entries = await Promise.all(
+        pendingItems.map(async (item) => {
+          const res = await pharmacyService.getInventory({
+            location: req.from_location || PHARMACY_LOCATIONS.STORE,
+            medication__generic: item.generic ?? undefined,
+            page: 1,
+            page_size: 100,
+          });
+          const rows: WardBatchOption[] = (res.results || [])
+            .filter((inv) => Number(inv.quantity) > 0 && String(inv.expiry_date || "") > today)
+            .map((inv) => ({
+              id: inv.id,
+              medicationName: inv.medication_name || "Brand",
+              batchNumber: inv.batch_number,
+              expiryDate: inv.expiry_date,
+              quantity: Number(inv.quantity),
+              unit: inv.unit || "units",
+            }))
+            .sort((a, b) => String(a.expiryDate).localeCompare(String(b.expiryDate)));
+          return { itemId: item.id!, remaining: Number(item.quantity) - Number(item.fulfilled_quantity || 0), rows };
+        }),
+      );
+      const batchMap: Record<number, WardBatchOption[]> = {};
+      const draftMap: Record<number, { batchId: string; quantity: string }> = {};
+      for (const entry of entries) {
+        batchMap[entry.itemId] = entry.rows;
+        const first = entry.rows[0];
+        draftMap[entry.itemId] = {
+          batchId: first ? String(first.id) : "",
+          quantity: String(first ? Math.min(entry.remaining, first.quantity) : entry.remaining),
+        };
+      }
+      setWardBatches(batchMap);
+      setWardIssueDrafts(draftMap);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      toast.error("Failed to load available brands and batches");
+    } finally {
+      setLoadingWardBatches(false);
+    }
+  }, [handleAuthError]);
+
   const handleOpenDetails = (req: StockRequest) => {
     setSelectedRequest(req);
     const qtyMap: Record<number, number> = {};
@@ -189,6 +259,11 @@ export default function StoreRequestsPage() {
       if (item.id != null) qtyMap[item.id] = toDisplayQuantity(Number(item.quantity) || 0, packSizeForStockItem(item));
     });
     setEditedQuantities(qtyMap);
+    setWardBatches({});
+    setWardIssueDrafts({});
+    if (requestTab === "ward" && req.status === "approved" && isGenericWardRequest(req)) {
+      void loadWardBatches(req);
+    }
     setShowDetailsModal(true);
   };
 
@@ -252,6 +327,9 @@ export default function StoreRequestsPage() {
           if (item.id != null) qtyMap[item.id] = toDisplayQuantity(Number(item.quantity) || 0, packSizeForStockItem(item));
         });
         setEditedQuantities(qtyMap);
+        if (requestTab === "ward" && isGenericWardRequest(updated)) {
+          void loadWardBatches(updated);
+        }
       }
       await loadRequests();
     } catch (err: any) {
@@ -261,10 +339,13 @@ export default function StoreRequestsPage() {
     }
   };
 
-  const handleFulfillRequest = async (requestId: number) => {
+  const handleFulfillRequest = async (
+    requestId: number,
+    issuances?: Array<{ item: number; inventory_item: number; quantity: number }>,
+  ) => {
     try {
       setIsProcessing(true);
-      await pharmacyService.fulfillStockRequest(requestId);
+      await pharmacyService.fulfillStockRequest(requestId, issuances);
       toast.success(
         requestTab === "dispensary"
           ? "Request issued — awaiting dispensary confirmation"
@@ -288,6 +369,55 @@ export default function StoreRequestsPage() {
     } finally {
       setIsProcessing(false);
     }
+  };
+
+  const handleCardIssue = (requestId: number) => {
+    if (requestTab === "ward") {
+      const req = requests.find((r) => r.id === requestId);
+      if (req) {
+        handleOpenDetails(req);
+        return;
+      }
+    }
+    void handleFulfillRequest(requestId);
+  };
+
+  const buildWardIssuances = (
+    req: StockRequest,
+  ): Array<{ item: number; inventory_item: number; quantity: number }> | null => {
+    const payload: Array<{ item: number; inventory_item: number; quantity: number }> = [];
+    for (const item of req.items || []) {
+      if (item.id == null || item.generic == null) continue;
+      const remaining = Number(item.quantity) - Number(item.fulfilled_quantity || 0);
+      if (remaining <= 0) continue;
+      const label = item.generic_name || "generic medication";
+      const draft = wardIssueDrafts[item.id];
+      const batchId = Number(draft?.batchId);
+      const qty = Number(draft?.quantity);
+      if (!batchId) {
+        toast.error(`Select a brand and batch for ${label}.`);
+        return null;
+      }
+      const batch = (wardBatches[item.id] || []).find((b) => b.id === batchId);
+      if (!batch) {
+        toast.error(`Select an available brand and batch for ${label}.`);
+        return null;
+      }
+      if (!Number.isFinite(qty) || qty <= 0) {
+        toast.error(`Enter a valid quantity for ${label}.`);
+        return null;
+      }
+      if (qty > remaining) {
+        toast.error(`Quantity for ${label} is more than the remaining request (${remaining}).`);
+        return null;
+      }
+      if (qty > batch.quantity) {
+        toast.error(`Only ${batch.quantity} ${batch.unit} available in batch ${batch.batchNumber} for ${label}.`);
+        return null;
+      }
+      payload.push({ item: item.id, inventory_item: batchId, quantity: qty });
+    }
+    return payload;
   };
 
   const paginatedRequests = requests;
@@ -468,7 +598,7 @@ export default function StoreRequestsPage() {
                     role="operator"
                     onOpen={handleOpenDetails}
                     onApprove={handleApproveRequest}
-                    onIssue={handleFulfillRequest}
+                    onIssue={handleCardIssue}
                     isProcessing={isProcessing}
                   />
                 ))
@@ -551,7 +681,7 @@ export default function StoreRequestsPage() {
                         className="border rounded-lg p-3 bg-muted/30 flex justify-between items-center gap-3"
                       >
                         <div className="min-w-0 flex-1">
-                          <p className="font-medium text-sm">{item.medication_name}</p>
+                          <p className="font-medium text-sm">{item.generic_name || item.medication_name}</p>
                           <p className="text-xs text-muted-foreground">
                             Requested: {formatPackDisplay(Number(item.quantity), packSize)}
                           </p>
@@ -603,6 +733,86 @@ export default function StoreRequestsPage() {
                     );
                   })}
                 </div>
+                {requestTab === "ward" && selectedRequest.status === "approved" && isGenericWardRequest(selectedRequest) ? (
+                  <div className="mt-4 border rounded-lg p-3 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-medium">Issued brand and batch</p>
+                      {loadingWardBatches && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Pick the brand and batch to give for each generic name.
+                    </p>
+                    {(selectedRequest.items || [])
+                      .filter((item) => item.id != null && item.generic != null)
+                      .map((item) => {
+                        const remaining = Number(item.quantity) - Number(item.fulfilled_quantity || 0);
+                        if (remaining <= 0) return null;
+                        const options = wardBatches[item.id!] || [];
+                        const draft = wardIssueDrafts[item.id!] || { batchId: "", quantity: String(remaining) };
+                        const selectedBatch = options.find((b) => String(b.id) === draft.batchId);
+                        const unit = (selectedBatch?.unit || "units").trim() || "units";
+                        return (
+                          <div key={item.id} className="rounded-md border bg-background p-3 space-y-2">
+                            <div>
+                              <p className="text-sm font-medium">{item.generic_name}</p>
+                              <p className="text-xs text-muted-foreground">
+                                Remaining request: {remaining.toLocaleString()} units
+                              </p>
+                            </div>
+                            {loadingWardBatches ? (
+                              <p className="text-xs text-muted-foreground">Loading brands and batches...</p>
+                            ) : options.length === 0 ? (
+                              <p className="text-xs text-destructive">
+                                No unexpired stock available in Central Store for this generic name.
+                              </p>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2">
+                                <div>
+                                  <Label className="text-xs">Brand and batch</Label>
+                                  <Select
+                                    value={draft.batchId}
+                                    onValueChange={(value) =>
+                                      setWardIssueDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id!]: { ...draft, batchId: value },
+                                      }))
+                                    }
+                                  >
+                                    <SelectTrigger className="mt-1">
+                                      <SelectValue placeholder="Select brand and batch" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {options.map((opt) => (
+                                        <SelectItem key={opt.id} value={String(opt.id)}>
+                                          {opt.medicationName} · Batch {opt.batchNumber} · exp {opt.expiryDate} ({opt.quantity.toLocaleString()} {opt.unit})
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                                <div>
+                                  <Label className="text-xs">Quantity ({unit})</Label>
+                                  <Input
+                                    type="number"
+                                    min={1}
+                                    max={selectedBatch ? Math.min(remaining, selectedBatch.quantity) : remaining}
+                                    value={draft.quantity}
+                                    onChange={(e) =>
+                                      setWardIssueDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id!]: { ...draft, quantity: e.target.value },
+                                      }))
+                                    }
+                                    className="mt-1"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                ) : null}
               </div>
             ) : null
           }
@@ -621,7 +831,19 @@ export default function StoreRequestsPage() {
                       </Button>
                     )}
                     {selectedRequest.status === "approved" && (
-                      <Button onClick={() => handleFulfillRequest(selectedRequest.id)} disabled={isProcessing} className="bg-green-600 hover:bg-green-700">
+                      <Button
+                        onClick={() => {
+                          if (requestTab === "ward" && isGenericWardRequest(selectedRequest)) {
+                            const issuances = buildWardIssuances(selectedRequest);
+                            if (!issuances) return;
+                            void handleFulfillRequest(selectedRequest.id, issuances);
+                            return;
+                          }
+                          void handleFulfillRequest(selectedRequest.id);
+                        }}
+                        disabled={isProcessing || (requestTab === "ward" && isGenericWardRequest(selectedRequest) && loadingWardBatches)}
+                        className="bg-green-600 hover:bg-green-700"
+                      >
                         {isProcessing
                           ? "Issuing..."
                           : requestTab === "dispensary"

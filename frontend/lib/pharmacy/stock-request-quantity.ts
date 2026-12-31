@@ -4,14 +4,14 @@ export { formatPackDisplay };
 
 export function packSizeForStockItem(item: {
   medication_pack_size?: number | null | undefined;
-  medication?: number;
+  medication?: number | null;
 }): number | null {
   const n = Number(item.medication_pack_size);
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 export function packSizeForRequestItem(
-  item: { medication_pack_size?: number | null | undefined; medication?: number },
+  item: { medication_pack_size?: number | null | undefined; medication?: number | null },
   medications?: Array<{ id: number; pack_size?: number | null }>
 ): number | null {
   const fromItem = packSizeForStockItem(item);

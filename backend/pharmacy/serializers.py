@@ -1037,15 +1037,43 @@ class DispenseHistoryPrescriptionLineSerializer(serializers.ModelSerializer):
 
 class StockRequestItemSerializer(serializers.ModelSerializer):
     medication_name = serializers.SerializerMethodField(read_only=True)
+    generic_name = serializers.SerializerMethodField(read_only=True)
     medication_pack_size = serializers.SerializerMethodField(read_only=True)
+    issued_lines = serializers.SerializerMethodField(read_only=True)
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_medication_name(self, obj):
-        return obj.medication.name if obj.medication else ""
+        if obj.medication:
+            return obj.medication.name or ""
+        return obj.medication_name_snapshot or ""
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_generic_name(self, obj):
+        if obj.generic:
+            return obj.generic.name or ""
+        med = obj.medication
+        if med:
+            return getattr(med.generic, "name", "") or med.generic_name or med.name or ""
+        return obj.generic_name_snapshot or ""
 
     @extend_schema_field(OpenApiTypes.STR)
     def get_medication_pack_size(self, obj):
         return getattr(obj.medication, "pack_size", None) if obj.medication else None
+
+    @extend_schema_field(OpenApiTypes.OBJECT)
+    def get_issued_lines(self, obj):
+        rows = []
+        for line in obj.issue_lines.all():
+            inv = line.source_inventory_item
+            rows.append({
+                "id": line.id,
+                "medication": line.medication_id,
+                "medication_name": line.medication.name if line.medication else "",
+                "batch_number": inv.batch_number if inv else "",
+                "expiry_date": inv.expiry_date.isoformat() if inv and inv.expiry_date else None,
+                "quantity": float(line.quantity),
+            })
+        return rows
 
     class Meta:
         model = StockRequestItem
@@ -1053,13 +1081,25 @@ class StockRequestItemSerializer(serializers.ModelSerializer):
             "id",
             "request",
             "medication",
+            "generic",
             "quantity",
             "fulfilled_quantity",
             "notes",
             "medication_name",
+            "generic_name",
             "medication_pack_size",
+            "issued_lines",
         ]
         read_only_fields = ["request"]
+
+    def validate(self, attrs):
+        generic = attrs.get("generic", getattr(self.instance, "generic", None))
+        medication = attrs.get("medication", getattr(self.instance, "medication", None))
+        if not generic and not medication:
+            raise serializers.ValidationError(
+                {"detail": "Select a generic medication or a medication brand."}
+            )
+        return attrs
 
 
 class StockRequestSerializer(serializers.ModelSerializer):

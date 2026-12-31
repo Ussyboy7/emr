@@ -17,10 +17,18 @@ export type StockRequestStatusConfig = {
 
 type MedicationRef = { id: number; pack_size?: number | null; name?: string };
 
+export function stockRequestItemName(item: StockRequestItem): string {
+  return (
+    item.generic_name?.trim() ||
+    item.medication_name?.trim() ||
+    "Unknown item"
+  );
+}
+
 export function summarizeItemNames(request: StockRequest): string {
   const items = request.items || [];
   if (items.length === 0) return "No items";
-  const first = items[0].medication_name?.trim() || "Unknown medication";
+  const first = stockRequestItemName(items[0]);
   if (items.length === 1) return first;
   return `${first} +${items.length - 1} more`;
 }
@@ -261,11 +269,18 @@ export function formatStockRequestItemLine(
   item: StockRequestItem,
   medications?: MedicationRef[],
 ): StockRequestItemDetailLine {
-  const medicationName = item.medication_name?.trim() || "Unknown medication";
+  const medicationName = stockRequestItemName(item);
   const packSize = packSizeForRequestItem(item, medications);
   const requestedUnits = Number(item.quantity || 0);
   const fulfilledUnits = Number(item.fulfilled_quantity || 0);
   const requested = formatPackDisplay(requestedUnits, packSize);
+  const issuedText = (item.issued_lines || [])
+    .map((line) => {
+      const batch = line.batch_number ? ` (batch ${line.batch_number})` : "";
+      return `${line.medication_name || "Brand"}${batch} — ${formatPackDisplay(Number(line.quantity || 0), null)}`;
+    })
+    .join("; ");
+  const withIssued = (text: string) => (issuedText ? `${text} · Issued: ${issuedText}` : text);
 
   if (fulfilledUnits <= 0) {
     return { medicationName, quantityLine: `Requested ${requested}` };
@@ -277,20 +292,20 @@ export function formatStockRequestItemLine(
     if (fulPacks < reqPacks) {
       return {
         medicationName,
-        quantityLine: `Received ${fulPacks.toLocaleString()} of ${reqPacks.toLocaleString()} packs`,
+        quantityLine: withIssued(`Received ${fulPacks.toLocaleString()} of ${reqPacks.toLocaleString()} packs`),
       };
     }
     return {
       medicationName,
-      quantityLine: `Received ${fulPacks.toLocaleString()} packs`,
+      quantityLine: withIssued(`Received ${fulPacks.toLocaleString()} packs`),
     };
   }
 
   const fulfilled = formatPackDisplay(fulfilledUnits, packSize);
   if (fulfilledUnits < requestedUnits) {
-    return { medicationName, quantityLine: `Received ${fulfilled} of ${requested}` };
+    return { medicationName, quantityLine: withIssued(`Received ${fulfilled} of ${requested}`) };
   }
-  return { medicationName, quantityLine: `Received ${fulfilled}` };
+  return { medicationName, quantityLine: withIssued(`Received ${fulfilled}`) };
 }
 
 /** @deprecated Use buildStockRequestCardMeta */

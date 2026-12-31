@@ -13,12 +13,12 @@ import { MODAL_SIZES } from "@/components/ui/modal-sizes";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { pharmacyService, type StockRequest, type Medication } from "@/lib/services";
+import { pharmacyService, type StockRequest } from "@/lib/services";
 import { PHARMACY_LOCATIONS } from "@/lib/constants/pharmacy-locations";
 import { localMonthBounds, localWeekToTodayBounds, todayApiDateString } from "@/lib/dates";
 import { StockRequestListCard } from "@/components/pharmacy/StockRequestListCard";
 import { StockRequestDetailDialog } from "@/components/pharmacy/StockRequestDetailDialog";
-import { StockRequestItemsBuilder } from "@/components/pharmacy/StockRequestItemsBuilder";
+import { GenericStockRequestItemsBuilder, type GenericStockRequestLineItem } from "@/components/pharmacy/GenericStockRequestItemsBuilder";
 import { Send, Search, Plus, CheckCircle2, Clock, Loader2, Package, ArrowLeft } from "lucide-react";
 import { MAX_LIST_PAGE_SIZE } from '@/lib/pagination-constants';
 import { useNursingPageAuth } from '@/hooks/use-nursing-page-auth';
@@ -28,18 +28,14 @@ import {
   packSizeForRequestItem,
 } from '@/lib/pharmacy/stock-request-quantity';
 
-type CatalogTab = "all" | "iv_fluids" | "injectables" | "wound" | "consumables";
-
 export default function NursingRequestsPage() {
   const { handleAuthError } = useNursingPageAuth();
   const hasLoadedRef = useRef(false);
-  const catalogCacheRef = useRef<Map<string, Promise<Medication[]>>>(new Map());
   const requestSeqRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [requests, setRequests] = useState<StockRequest[]>([]);
   const [totalRequests, setTotalRequests] = useState(0);
-  const [medicationLookup, setMedicationLookup] = useState<Record<number, Medication>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
@@ -50,64 +46,10 @@ export default function NursingRequestsPage() {
   const [confirmNotes, setConfirmNotes] = useState("");
   const [isConfirming, setIsConfirming] = useState(false);
 
-  const [requestItems, setRequestItems] = useState<Array<{ medication: number; quantity: number }>>([]);
+  const [requestItems, setRequestItems] = useState<GenericStockRequestLineItem[]>([]);
   const [requestNotes, setRequestNotes] = useState("");
   const [creatingRequest, setCreatingRequest] = useState(false);
-  const [catalogTab, setCatalogTab] = useState<CatalogTab>("all");
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
-  const learnMedication = useCallback((med: Medication) => {
-    setMedicationLookup((prev) => ({ ...prev, [med.id]: med }));
-  }, []);
-  const searchNursingCatalog = useCallback(
-    async (term: string): Promise<Medication[]> => {
-      const key = `${catalogTab}:${term.trim().toLowerCase()}`;
-      let pending = catalogCacheRef.current.get(key);
-      if (!pending) {
-        pending = pharmacyService
-          .getNursingRequisitionCatalog({
-            catalog: catalogTab,
-            search: term,
-            page: 1,
-            page_size: 20,
-          })
-          .then((response) => response.results || []);
-        catalogCacheRef.current.set(key, pending);
-        pending.catch(() => catalogCacheRef.current.delete(key));
-      }
-      return pending;
-    },
-    [catalogTab],
-  );
-  const catalogSearchHeader = useMemo(
-    () => (
-      <div>
-        <Label className="text-xs text-muted-foreground">Central Store catalog</Label>
-        <div className="flex flex-wrap gap-2 mt-1">
-          {(
-            [
-              ["all", "All items"],
-              ["iv_fluids", "IV fluids / electrolytes"],
-              ["injectables", "Injectables"],
-              ["wound", "Wound care"],
-              ["consumables", "Consumables / ORS"],
-            ] as const
-          ).map(([id, label]) => (
-            <Button
-              key={id}
-              type="button"
-              size="sm"
-              variant={catalogTab === id ? "default" : "outline"}
-              className="h-8 text-xs"
-              onClick={() => setCatalogTab(id as CatalogTab)}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
-      </div>
-    ),
-    [catalogTab],
-  );
   const [stats, setStats] = useState({ total: 0, pending: 0, approved: 0, confirmed: 0, awaitingConfirmation: 0 });
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -197,14 +139,16 @@ export default function NursingRequestsPage() {
     setShowNewRequestModal(false);
     setRequestItems([]);
     setRequestNotes("");
-    setCatalogTab("all");
   };
 
   const handleCreateRequest = async () => {
     if (requestItems.length === 0) { toast.error("Please add at least one drug or supply"); return; }
     try {
       setCreatingRequest(true);
-      await pharmacyService.createNursingStockRequest({ items: requestItems, notes: requestNotes });
+      await pharmacyService.createNursingStockRequest({
+        items: requestItems.map((item) => ({ generic: item.generic, quantity: item.quantity })),
+        notes: requestNotes,
+      });
       toast.success("Drug and supply request submitted to Central Store");
       closeNewRequestModal();
       await loadRequests();
@@ -232,9 +176,6 @@ export default function NursingRequestsPage() {
       setIsConfirming(false);
     }
   };
-
-  const packSizeForItem = (item: { medication_pack_size?: number | null; medication?: number }) =>
-    packSizeForRequestItem(item, Object.values(medicationLookup));
 
   const statsCards = useMemo(() => [
     { label: "Total", value: stats.total, icon: Send, color: "text-teal-500", bg: "bg-teal-500/10" },
@@ -381,7 +322,6 @@ export default function NursingRequestsPage() {
                 key={req.id}
                 request={req}
                 role="requester"
-                medications={Object.values(medicationLookup)}
                 onOpen={(r) => {
                   setSelectedRequest(r);
                   setShowDetailsModal(true);
@@ -425,19 +365,12 @@ export default function NursingRequestsPage() {
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
-              <StockRequestItemsBuilder
+              <GenericStockRequestItemsBuilder
                 key={showNewRequestModal ? "open" : "closed"}
                 items={requestItems}
                 onItemsChange={setRequestItems}
-                medicationCache={medicationLookup}
-                onMedicationLearned={learnMedication}
                 defaultQuantity="1"
                 addButtonClassName="bg-teal-600 hover:bg-teal-700"
-                searchHeader={catalogSearchHeader}
-                searchMedications={searchNursingCatalog}
-                searchPlaceholder="Search by generic name, e.g. Paracetamol..."
-                displayGenericName
-                browseWhenEmpty
               />
               <div>
                 <Label>Notes (optional)</Label>
@@ -472,7 +405,6 @@ export default function NursingRequestsPage() {
           onOpenChange={setShowDetailsModal}
           request={selectedRequest}
           role="requester"
-          medications={Object.values(medicationLookup)}
           description={
             selectedRequest
               ? `${selectedRequest.request_id} · Central Store → Ward Care`
@@ -497,9 +429,18 @@ export default function NursingRequestsPage() {
                   <p className="font-medium mb-2">Request: {selectedRequest.request_id}</p>
                   <div className="space-y-1 text-xs">
                     {(selectedRequest.items || []).map((item: any, idx: number) => (
-                      <div key={idx} className="flex justify-between">
-                        <span>{item.medication_name}</span>
-                        <span className="font-medium">{formatPackDisplay(Number(item.fulfilled_quantity || item.quantity), packSizeForItem(item))}</span>
+                      <div key={idx} className="space-y-1">
+                        <div className="flex justify-between gap-3">
+                          <span className="font-medium">{item.generic_name || item.medication_name}</span>
+                          <span className="font-medium">{formatPackDisplay(Number(item.fulfilled_quantity || item.quantity), packSizeForRequestItem(item))}</span>
+                        </div>
+                        {(item.issued_lines || []).map((line: any) => (
+                          <p key={line.id} className="text-[11px] text-muted-foreground pl-2">
+                            Brand: {line.medication_name}
+                            {line.batch_number ? ` · Batch ${line.batch_number}` : ""}
+                            {` · ${formatPackDisplay(Number(line.quantity || 0), null)}`}
+                          </p>
+                        ))}
                       </div>
                     ))}
                   </div>
