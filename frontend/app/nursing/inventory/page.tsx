@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useReloadOnFocus } from '@/hooks/use-reload-on-focus';
 import { useNursingPageAuth } from '@/hooks/use-nursing-page-auth';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
@@ -51,16 +51,44 @@ interface MedicationInventoryItem {
   lastRestocked: string;
   expiryDate: string;
   batches: MedicationBatch[];
+  batchCount?: number;
 }
 
 const categories = MEDICATION_CATEGORIES;
 
+function transformWardStockItems(results: any[]): MedicationInventoryItem[] {
+  return results.map((item: any) => {
+    const genericName = (item.generic && item.generic.name) || item.generic_name || '';
+    return {
+      id: item.id.toString(),
+      medicationId: item.id,
+      name: item.name || 'Unknown',
+      genericName,
+      category: item.category || 'All Categories',
+      strength: item.strength || '',
+      dosageForm: item.form || item.dosage_form || '',
+      packSize: resolvePackSize(item),
+      manufacturer: item.manufacturer || '',
+      currentStock: Number(item.store_quantity ?? 0),
+      minimumStock: Number(item.location_min_stock ?? 0),
+      lastRestocked: '',
+      expiryDate: item.nearest_expiry || '',
+      batches: [],
+      batchCount: Number(item.batch_count ?? 0),
+    };
+  });
+}
+
 export default function NursingInventoryPage() {
-  const { ready, handleAuthError } = useNursingPageAuth();
+  const { handleAuthError } = useNursingPageAuth();
   const location = PHARMACY_LOCATIONS.WARD_CARE;
   const [inventory, setInventory] = useState<MedicationInventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const batchesCacheRef = useRef<Record<number, MedicationBatch[]>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearch = useDebouncedValue(searchQuery, 300);
   const [categoryFilter, setCategoryFilter] = useState('All Categories');
@@ -83,50 +111,14 @@ export default function NursingInventoryPage() {
   const [showBatchesModal, setShowBatchesModal] = useState(false);
   const [selectedMedication, setSelectedMedication] = useState<MedicationInventoryItem | null>(null);
 
-  const transformInventoryItems = (results: any[]): MedicationInventoryItem[] => {
-    return results.map((item: any) => {
-      const medication = item.medication || {};
-      const medicationName = item.medication_name || medication.name || 'Unknown';
-      const genericName = (medication.generic && medication.generic.name) || '';
-      const strength = medication.strength || '';
-      const dosageForm = medication.form || medication.dosage_form || '';
-      const category = medication.category || 'All Categories';
-      const medicationId = typeof item.medication === 'number'
-        ? item.medication
-        : (item.medication?.id ? (typeof item.medication.id === 'number' ? item.medication.id : parseInt(item.medication.id)) : undefined);
-
-      return {
-        id: item.id.toString(),
-        medicationId,
-        name: medicationName,
-        genericName,
-        category,
-        strength,
-        dosageForm,
-        packSize: resolvePackSize(medication),
-        manufacturer: medication.manufacturer || '',
-        currentStock: Number(item.quantity),
-        minimumStock: Number(item.min_stock_level),
-        lastRestocked: toApiDateFromInstant((item as any).created_at) || toApiDateFromInstant((item as any).updated_at),
-        expiryDate: item.expiry_date,
-        batches: [{
-          id: item.id.toString(),
-          batchNumber: item.batch_number,
-          quantity: Number(item.quantity),
-          expiryDate: item.expiry_date,
-          receivedDate: toApiDateFromInstant(item.source_from_central_store?.issued_at) || toApiDateFromInstant((item as any).created_at),
-          supplier: item.supplier || '',
-          sourceFromCentralStore: item.source_from_central_store || null,
-        }] as MedicationBatch[],
-      };
-    });
-  };
-
   const loadWardCareStats = useCallback(async () => {
     try {
-      const s = await pharmacyService.getInventoryStats({
+      const s = await pharmacyService.getWardStockStats({
         location,
         expiring_within_days: 90,
+        search: debouncedSearch.trim() || undefined,
+        medication__category: categoryFilter !== 'All Categories' ? categoryFilter : undefined,
+        stock_status: stockFilter !== 'all' ? stockFilter : undefined,
       });
       setStats({
         total: s.total ?? 0,
@@ -141,13 +133,17 @@ export default function NursingInventoryPage() {
       if (handleAuthError(err)) return;
       toast.error('Failed to load inventory statistics');
     }
-  }, [location, handleAuthError]);
+  }, [location, debouncedSearch, categoryFilter, stockFilter, handleAuthError]);
 
   const loadInventory = useCallback(async (opts: { silent?: boolean } = {}) => {
+    const requestId = ++requestSeqRef.current;
+    const showSpinner = !opts.silent && !hasLoadedRef.current;
     try {
-      if (!opts.silent) {
+      if (showSpinner) {
         setLoading(true);
         setError(null);
+      } else if (!opts.silent) {
+        setRefreshing(true);
       }
       const params: any = {
         page: currentPage,
@@ -157,10 +153,12 @@ export default function NursingInventoryPage() {
       };
       if (categoryFilter !== 'All Categories') params.medication__category = categoryFilter;
       if (stockFilter !== 'all') params.stock_status = stockFilter;
-      const response = await pharmacyService.getInventory(params);
+      const response = await pharmacyService.getWardStockSummary(params);
+      if (requestId !== requestSeqRef.current) return;
       setTotalCount(response.count || response.results.length);
-      setInventory(transformInventoryItems(response.results));
+      setInventory(transformWardStockItems(response.results));
     } catch (err: unknown) {
+      if (requestId !== requestSeqRef.current) return;
       if (handleAuthError(err)) return;
       if (!opts.silent) {
         const msg = err instanceof Error ? err.message : 'Failed to load inventory';
@@ -168,7 +166,11 @@ export default function NursingInventoryPage() {
       }
       console.error('Error loading ward care inventory:', err);
     } finally {
-      if (!opts.silent) setLoading(false);
+      if (requestId === requestSeqRef.current) {
+        hasLoadedRef.current = true;
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [currentPage, itemsPerPage, debouncedSearch, categoryFilter, stockFilter, location, handleAuthError]);
 
@@ -177,19 +179,59 @@ export default function NursingInventoryPage() {
     void loadInventory({ silent: true });
   }, [loadWardCareStats, loadInventory]);
 
+  const loadBatchesForMedication = useCallback(async (med: MedicationInventoryItem): Promise<MedicationBatch[]> => {
+    if (!med.medicationId) return [];
+    const cached = batchesCacheRef.current[med.medicationId];
+    if (cached) return cached;
+    const res = await pharmacyService.getInventory({
+      medication: String(med.medicationId),
+      location,
+      page_size: 100,
+    });
+    const batches: MedicationBatch[] = (res.results || []).map((item: any) => ({
+      id: String(item.id),
+      batchNumber: item.batch_number,
+      quantity: Number(item.quantity),
+      expiryDate: item.expiry_date,
+      receivedDate:
+        toApiDateFromInstant(item.source_from_central_store?.issued_at) ||
+        toApiDateFromInstant(item.created_at),
+      supplier: item.supplier || '',
+      sourceFromCentralStore: item.source_from_central_store || null,
+    }));
+    batchesCacheRef.current[med.medicationId] = batches;
+    return batches;
+  }, [location]);
+
+  const openWithBatches = useCallback(async (med: MedicationInventoryItem, show: 'view' | 'batches') => {
+    setSelectedMedication(med);
+    if (show === 'view') setShowViewModal(true);
+    else setShowBatchesModal(true);
+    try {
+      const batches = await loadBatchesForMedication(med);
+      const latestReceived = batches
+        .map((b) => b.receivedDate)
+        .filter(Boolean)
+        .sort()
+        .pop() || '';
+      setSelectedMedication((prev) =>
+        prev && prev.id === med.id
+          ? { ...prev, batches, lastRestocked: latestReceived || prev.lastRestocked }
+          : prev,
+      );
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      toast.error('Failed to load ward receipts');
+    }
+  }, [handleAuthError, loadBatchesForMedication]);
+
   useEffect(() => {
-    if (!ready) return;
     void loadWardCareStats();
-  }, [ready, loadWardCareStats]);
+  }, [loadWardCareStats]);
 
   useEffect(() => {
-    if (!ready) return;
     void loadInventory();
-  }, [ready, loadInventory]);
-
-  useEffect(() => {
-    if (currentPage !== 1) setCurrentPage(1);
-  }, [currentPage, debouncedSearch, categoryFilter, stockFilter]);
+  }, [loadInventory]);
 
   useReloadOnFocus(silentRefresh);
 
@@ -235,6 +277,9 @@ export default function NursingInventoryPage() {
                 <p className="text-muted-foreground mt-1">Ward Care stock received from Central Store</p>
           </div>
           <div className="flex gap-2">
+            <Button asChild variant="outline">
+              <Link href="/nursing/inventory/usage">Usage Records</Link>
+            </Button>
             <Button asChild className="bg-teal-600 hover:bg-teal-700">
               <Link href="/nursing/requests">Request from Central Store</Link>
             </Button>
@@ -324,14 +369,14 @@ export default function NursingInventoryPage() {
                   <Input
                     placeholder="Search by name, generic name..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
                     className="pl-10"
                   />
                 </div>
               </div>
               <div>
                 <Label>Category</Label>
-                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                <Select value={categoryFilter} onValueChange={(v) => { setCategoryFilter(v); setCurrentPage(1); }}>
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent className="max-h-[300px]">
                     {categories.map(cat => (
@@ -342,7 +387,7 @@ export default function NursingInventoryPage() {
               </div>
               <div>
                 <Label>Stock Status</Label>
-                <Select value={stockFilter} onValueChange={setStockFilter}>
+                <Select value={stockFilter} onValueChange={(v) => { setStockFilter(v); setCurrentPage(1); }}>
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Status</SelectItem>
@@ -355,6 +400,15 @@ export default function NursingInventoryPage() {
             </div>
           </CardContent>
         </Card>
+
+        {refreshing && (
+          <div className="flex justify-end">
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Updating...
+            </span>
+          </div>
+        )}
 
         {/* Inventory List */}
         <div className="space-y-3">
@@ -409,10 +463,10 @@ export default function NursingInventoryPage() {
                             </span>
                           </div>
                           <div className="flex items-center gap-1 flex-shrink-0">
-                            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => { setSelectedMedication(med); setShowViewModal(true); }} title="View Details">
+                            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => void openWithBatches(med, 'view')} title="View Details">
                               <Eye className="h-4 w-4 text-muted-foreground hover:text-primary" />
                             </Button>
-                            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => { setSelectedMedication(med); setShowBatchesModal(true); }} title="View Receipts">
+                            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={() => void openWithBatches(med, 'batches')} title="View Receipts">
                               <Layers className="h-4 w-4 text-muted-foreground hover:text-teal-500" />
                             </Button>
                           </div>

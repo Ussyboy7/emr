@@ -129,6 +129,7 @@ export const menuSections: MenuSection[] = [
       { label: "Ward Care", href: "/nursing/wards", icon: Building2 },
       { label: "Analytics", href: "/nursing/analytics", icon: BarChart3 },
       { label: "Inventory", href: "/nursing/inventory", icon: Users },
+      { label: "Stock Usage", href: "/nursing/inventory/usage", icon: ClipboardList },
       { label: "Requests", href: "/nursing/requests", icon: Users },
     ],
   },

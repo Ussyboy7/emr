@@ -1045,3 +1045,89 @@ class HodStockIssue(models.Model):
 
     def __str__(self):
         return f"{self.issue_id} - {self.medication.name}"
+
+
+class WardStockUsage(models.Model):
+    """Ward Care stock used for a patient during a procedure or administration."""
+
+    usage_id = models.CharField(max_length=50, unique=True, db_index=True)
+    medication = models.ForeignKey(
+        Medication, on_delete=models.PROTECT, related_name="ward_usages"
+    )
+    inventory_item = models.ForeignKey(
+        MedicationInventory, on_delete=models.PROTECT, related_name="ward_usages"
+    )
+    patient = models.ForeignKey(
+        "patients.Patient", on_delete=models.CASCADE, related_name="ward_stock_usages"
+    )
+    procedure = models.ForeignKey(
+        "nursing.Procedure",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stock_usages",
+    )
+    nursing_order = models.ForeignKey(
+        "nursing.NursingOrder",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="stock_usages",
+    )
+    location = models.CharField(max_length=100, default="Ward Care")
+    location_clinic = models.ForeignKey(
+        "organization.Clinic",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ward_stock_usages",
+    )
+    quantity = models.DecimalField(
+        max_digits=10, decimal_places=2, validators=[MinValueValidator(0.01)]
+    )
+    wasted_quantity = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    wastage_reason = models.CharField(max_length=200, blank=True)
+    unit = models.CharField(max_length=50, blank=True)
+    batch_number = models.CharField(max_length=100, blank=True)
+    administered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ward_stock_usages",
+    )
+    administered_at = models.DateTimeField(default=timezone.now)
+    notes = models.TextField(blank=True)
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reversed_ward_stock_usages",
+    )
+
+    class Meta:
+        db_table = "ward_stock_usages"
+        ordering = ["-administered_at"]
+        indexes = [
+            models.Index(fields=["medication"]),
+            models.Index(fields=["patient", "-administered_at"]),
+            models.Index(fields=["procedure"]),
+            models.Index(fields=["-administered_at"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self.usage_id:
+            from datetime import datetime
+            import random
+
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            suffix = f"{random.randint(1000, 9999)}"
+            self.usage_id = f"WSU-{timestamp}-{suffix}"
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.usage_id} - {self.medication.name}"

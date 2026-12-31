@@ -6,7 +6,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     GenericMedicationViewSet, MedicationViewSet, MedicationInventoryViewSet, PrescriptionViewSet,
     DispenseViewSet, InventoryAlertViewSet, StockRequestViewSet, StockIssueViewSet,
-    HodStockIssueViewSet,
+    HodStockIssueViewSet, WardStockUsageViewSet,
 )
 from .analytics_views import PharmacyAnalyticsSummaryView
 
@@ -20,6 +20,7 @@ router.register(r'inventory-alerts', InventoryAlertViewSet, basename='inventory-
 router.register(r'stock-requests', StockRequestViewSet, basename='stock-request')
 router.register(r'stock-issues', StockIssueViewSet, basename='stock-issue')
 router.register(r'hod-stock-issues', HodStockIssueViewSet, basename='hod-stock-issue')
+router.register(r'ward-stock-usages', WardStockUsageViewSet, basename='ward-stock-usage')
 
 urlpatterns = [
     path('pharmacy/', include(router.urls)),

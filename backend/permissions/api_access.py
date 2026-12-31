@@ -282,6 +282,23 @@ def check_api_page_access(
         if has_any(("/nursing/inventory", "/nursing/requests")):
             return True
 
+    # Ward Stock usage history page (nurses), patient record, and pharmacy pages.
+    if api_path.startswith("pharmacy/ward-stock-usages"):
+        if method in ("GET", "HEAD", "OPTIONS"):
+            if has_any(
+                (
+                    "/nursing/inventory",
+                    "/nursing/requests",
+                    "/pharmacy/inventory",
+                    "/pharmacy",
+                    "/medical-records/patient-records",
+                    "/medical-records/patients",
+                )
+            ):
+                return True
+        elif has_any(("/nursing/inventory", "/pharmacy/inventory", "/pharmacy")):
+            return True
+
     if api_path.startswith("pharmacy/stock-requests"):
         if has_any(("/nursing/requests", "/nursing/inventory")):
             if method in ("GET", "HEAD", "OPTIONS"):

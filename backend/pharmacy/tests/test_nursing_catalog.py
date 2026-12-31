@@ -7,7 +7,16 @@ from rest_framework.test import APITestCase
 from common.tests.support import create_test_user
 from organization.models import Clinic, SystemConfig
 from pharmacy.central_store import CENTRAL_STORE_CLINIC_CODE
-from pharmacy.models import GenericMedication, Medication, MedicationInventory
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
+from pharmacy.models import (
+    GenericMedication,
+    Medication,
+    MedicationInventory,
+    StockRequest,
+    StockRequestItem,
+)
 
 CATALOG_URL = "/api/v1/pharmacy/medications/nursing-catalog/"
 
@@ -166,3 +175,78 @@ class NursingCatalogEndpointTests(APITestCase):
         rows = self._rows(self._get(catalog="consumables", search="Urinary Catheter"))
         self.assertEqual([row["id"] for row in rows], [response.data["id"]])
         self.assertEqual(rows[0]["pack_size"], 10)
+
+
+class StockRequestListTests(APITestCase):
+    """Regression tests for stock request list query count and list-stats counts."""
+
+    LIST_URL = "/api/v1/pharmacy/stock-requests/"
+    STATS_URL = "/api/v1/pharmacy/stock-requests/list-stats/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = create_test_user("stock_list_admin", superuser=True)
+        cls.med = Medication.objects.create(
+            name="List Paracetamol 500mg",
+            code="TEST-LIST-PARA-500",
+            unit="tablet",
+            strength="500mg",
+            form="Tablet",
+            category="Analgesics",
+            pack_size=10,
+            is_active=True,
+        )
+
+    def setUp(self):
+        self.client.force_authenticate(user=self.admin)
+        self._make_request("received")
+        self._make_request("received")
+        self._make_request("pending")
+
+    def _make_request(self, status):
+        sr = StockRequest.objects.create(
+            from_location="Store",
+            to_location="Ward Care",
+            requested_by=self.admin,
+            status=status,
+        )
+        for _ in range(2):
+            StockRequestItem.objects.create(
+                request=sr,
+                medication=self.med,
+                quantity=Decimal("2"),
+            )
+        return sr
+
+    def _list(self):
+        return self.client.get(
+            self.LIST_URL,
+            {"show_all": "true", "page_size": 50},
+            HTTP_HOST="localhost",
+        )
+
+    def test_list_stats_counts_all_statuses(self):
+        response = self.client.get(
+            self.STATS_URL,
+            {"show_all": "true"},
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["total"], 3)
+        self.assertEqual(response.data["confirmed"], 2)
+        self.assertEqual(response.data["pending"], 1)
+
+    def test_list_queries_do_not_grow_with_items(self):
+        first = self._list()
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(first.data["count"], 3)
+        self.assertEqual(first.data["results"][0]["items"][0]["medication_name"], self.med.name)
+
+        with CaptureQueriesContext(connection) as before:
+            self._list()
+        self._make_request("pending")
+        with CaptureQueriesContext(connection) as after:
+            response = self._list()
+
+        self.assertEqual(response.data["count"], 4)
+        self.assertEqual(len(after), len(before))

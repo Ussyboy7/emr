@@ -11,6 +11,9 @@ STOCK_EVENT_LABELS = {
     "adjustment": "Manual adjustment",
     "duplicate_merge": "Duplicate batch rows merged",
     "opening_balance": "Opening balance",
+    "ward_usage": "Ward stock use",
+    "ward_usage_edit": "Ward stock use edited",
+    "ward_usage_undo": "Ward stock use undone",
     "update": "Stock update",
 }
 

@@ -22,6 +22,22 @@ import { openMediaInNewTab } from '@/lib/media-url';
 import { referralStatusLabel, getStatusBadgeClass } from '@/lib/referrals/referral-helpers';
 import type { AnnualCheckup } from '@/lib/services/annual-checkup-service';
 import type { ClinicalDocumentType } from '@/lib/services/patient-service';
+import { pharmacyService } from '@/lib/services';
+
+type PatientStockUsage = {
+  id: number;
+  usage_id: string;
+  medication_name: string;
+  batch_number: string;
+  quantity: string | number;
+  wasted_quantity: string | number;
+  wastage_reason: string;
+  unit: string;
+  procedure_code: string | null;
+  administered_by_name: string | null;
+  administered_at: string;
+  is_reversed: boolean;
+};
 
 // --- Helpers ---
 
@@ -149,6 +165,34 @@ export function PatientHistoryTabs({
   const fetched = usePatientHistory(initialData ? null : patientId);
   const data = initialData ?? fetched.data;
   const loading = fetched.loading;
+
+  const [stockUsages, setStockUsages] = useState<PatientStockUsage[]>([]);
+  const [stockUsageLoading, setStockUsageLoading] = useState(false);
+  const [stockUsageUnavailable, setStockUsageUnavailable] = useState(false);
+
+  useEffect(() => {
+    if (!patientId) return;
+    let cancelled = false;
+    setStockUsageLoading(true);
+    pharmacyService
+      .getWardStockUsages({ patient: patientId, page_size: 100 })
+      .then((res) => {
+        if (cancelled) return;
+        setStockUsages(res.results || []);
+        setStockUsageUnavailable(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setStockUsages([]);
+        setStockUsageUnavailable(true);
+      })
+      .finally(() => {
+        if (!cancelled) setStockUsageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [patientId, historyReloadToken]);
 
   const reloadHistory = useCallback(() => {
     onReferralUpdated?.();
@@ -282,6 +326,7 @@ export function PatientHistoryTabs({
     all.push({ value: 'labs', label: 'Lab Results', icon: TestTube, count: data.labResults.length });
     all.push({ value: 'imaging', label: 'Imaging', icon: ScanLine, count: data.imagingOrders.length });
     all.push({ value: 'prescriptions', label: 'Prescriptions', icon: Pill, count: data.prescriptions.length });
+    all.push({ value: 'stock', label: 'Ward Stock', icon: Pill, count: stockUsages.length });
     all.push({ value: 'vitals', label: 'Vitals', icon: Heart, count: data.vitals.length });
     all.push({ value: 'physio', label: 'Physio', icon: Activity, count: data.physioOrders.length });
     all.push({ value: 'eye', label: 'Eye Care', icon: Eye, count: data.eyeOrders.length });
@@ -298,7 +343,7 @@ export function PatientHistoryTabs({
     if (showReferrals) all.push({ value: 'referrals', label: 'Referrals', icon: Share2, count: data.referrals.length });
     if (showBackground) all.push({ value: 'background', label: 'Background', icon: User });
     return all;
-  }, [showVisits, showAnnual, showCertificates, showDocuments, showReferrals, showBackground, data, compact]);
+  }, [showVisits, showAnnual, showCertificates, showDocuments, showReferrals, showBackground, data, compact, stockUsages.length]);
 
   if (loading && !initialData) {
     return (
@@ -613,6 +658,64 @@ export function PatientHistoryTabs({
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </TabsContent>
+
+          {/* Ward Stock usage */}
+          <TabsContent value="stock" className="mt-4">
+            {stockUsageLoading ? (
+              <div className="flex items-center justify-center py-8 text-muted-foreground">
+                <Loader2 className="h-5 w-5 animate-spin mr-2" />
+                Loading ward stock usage...
+              </div>
+            ) : stockUsageUnavailable ? (
+              <p className="text-sm text-muted-foreground text-center py-8">
+                Ward stock usage is not available.
+              </p>
+            ) : stockUsages.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-8">
+                No ward stock usage records found
+              </p>
+            ) : (
+              <div className="border rounded-lg overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/50">
+                    <tr className="text-left text-muted-foreground">
+                      <th className="px-4 py-2 font-medium">Date</th>
+                      <th className="px-4 py-2 font-medium">Drug</th>
+                      <th className="px-4 py-2 font-medium">Batch</th>
+                      <th className="px-4 py-2 font-medium text-right">Used</th>
+                      <th className="px-4 py-2 font-medium text-right">Wasted</th>
+                      <th className="px-4 py-2 font-medium">Wastage reason</th>
+                      <th className="px-4 py-2 font-medium">Procedure</th>
+                      <th className="px-4 py-2 font-medium">Given by</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {stockUsages.map((u) => (
+                      <tr key={u.id} className={u.is_reversed ? 'opacity-60' : ''}>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {formatDate(u.administered_at)}
+                          {u.is_reversed ? (
+                            <Badge variant="outline" className="ml-2 text-[10px]">Undone</Badge>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 font-medium">{u.medication_name}</td>
+                        <td className="px-4 py-3">{u.batch_number || '—'}</td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {Number(u.quantity)} {u.unit}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {Number(u.wasted_quantity || 0)} {u.unit}
+                        </td>
+                        <td className="px-4 py-3">{u.wastage_reason || '—'}</td>
+                        <td className="px-4 py-3">{u.procedure_code || '—'}</td>
+                        <td className="px-4 py-3">{u.administered_by_name || '—'}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

@@ -43,11 +43,12 @@ from common.mixins import FacilityScopedMixin
 from common.openapi import document_viewset
 from permissions.user_capabilities import ensure_capability
 from .combo_utils import combo_component_names_from_display_name
-from .models import GenericMedication, Medication, MedicationInventory, Prescription, PrescriptionItem, Dispense, StockRequest, StockRequestItem, StockIssue, StockIssueLine, DispensaryReceiptLine, HodStockIssue
+from .models import GenericMedication, Medication, MedicationInventory, Prescription, PrescriptionItem, Dispense, StockRequest, StockRequestItem, StockIssue, StockIssueLine, DispensaryReceiptLine, HodStockIssue, WardStockUsage
 from .serializers import (
     GenericMedicationSerializer,
     MedicationSerializer,
     StoreMedicationStockRowSerializer,
+    WardMedicationStockRowSerializer,
     MedicationInventorySerializer,
     DispensaryReceiptLineSerializer,
     PrescriptionSerializer,
@@ -58,6 +59,13 @@ from .serializers import (
     StockRequestSerializer,
     StockIssueSerializer,
     HodStockIssueSerializer,
+    WardStockUsageSerializer,
+    WardStockUsageUpdateSerializer,
+)
+from .ward_usage import (
+    WardStockUsageError,
+    reverse_ward_usage,
+    update_ward_usage,
 )
 from .inventory_history import build_stock_history
 from .pagination import FlexiblePageNumberPagination
@@ -747,6 +755,141 @@ class MedicationInventoryViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         if self._is_dispensary_request():
             return self._list_dispensary_receipts(request, *args, **kwargs)
         return super().list(request, *args, **kwargs)
+
+    def _ward_stock_inventory(self, request):
+        """Scoped inventory rows for one location (default Ward Care)."""
+        if self._is_hod_store_request():
+            self._validate_hod_store_access()
+        else:
+            self._validate_store_access()
+        location = (request.query_params.get("location") or "Ward Care").strip()
+        return self.scope_queryset(
+            MedicationInventory.objects.filter(location__iexact=location)
+        )
+
+    def _ward_stock_queryset(self, request):
+        """One row per medication, summed across all batches at the location."""
+        inv_base = self._ward_stock_inventory(request)
+        qty_field = DecimalField(max_digits=14, decimal_places=2)
+        qty = Coalesce(
+            Subquery(
+                inv_base.filter(medication_id=OuterRef("pk"))
+                .values("medication_id")
+                .annotate(t=Sum("quantity"))
+                .values("t")[:1],
+                output_field=qty_field,
+            ),
+            Value(Decimal("0")),
+            output_field=qty_field,
+        )
+        min_stock = Coalesce(
+            Subquery(
+                inv_base.filter(medication_id=OuterRef("pk"))
+                .values("medication_id")
+                .annotate(m=Max("min_stock_level"))
+                .values("m")[:1],
+                output_field=qty_field,
+            ),
+            Value(Decimal("0")),
+            output_field=qty_field,
+        )
+        nearest_expiry = Subquery(
+            inv_base.filter(medication_id=OuterRef("pk"), quantity__gt=0)
+            .values("medication_id")
+            .annotate(m=Min("expiry_date"))
+            .values("m")[:1],
+            output_field=DateField(),
+        )
+        batch_count = Coalesce(
+            Subquery(
+                inv_base.filter(medication_id=OuterRef("pk"))
+                .values("medication_id")
+                .annotate(c=Count("id"))
+                .values("c")[:1],
+                output_field=IntegerField(),
+            ),
+            Value(0),
+        )
+        qs = (
+            Medication.objects.filter(
+                id__in=Subquery(inv_base.values("medication_id"))
+            )
+            .select_related("generic")
+            .annotate(
+                store_quantity=qty,
+                location_min_stock=min_stock,
+                nearest_expiry=nearest_expiry,
+                batch_count=batch_count,
+            )
+        )
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(
+                Q(name__icontains=search)
+                | Q(generic_name__icontains=search)
+                | Q(generic__name__icontains=search)
+            )
+        category = (
+            request.query_params.get("medication__category")
+            or request.query_params.get("category")
+            or ""
+        ).strip()
+        if category and category.lower() not in ("all categories", "all"):
+            qs = qs.filter(category=category)
+        return qs
+
+    def _apply_ward_stock_status(self, qs, request):
+        status_val = (request.query_params.get("stock_status") or "all").strip().lower()
+        if status_val == "out":
+            return qs.filter(store_quantity=0)
+        if status_val == "low":
+            return qs.filter(
+                store_quantity__gt=0, store_quantity__lte=F("location_min_stock")
+            )
+        if status_val == "normal":
+            return qs.filter(store_quantity__gt=F("location_min_stock"))
+        return qs
+
+    @extend_schema(tags=["Pharmacy"], summary="Ward stock summary")
+    @action(detail=False, methods=["get"], url_path="ward-stock")
+    def ward_stock(self, request):
+        qs = self._apply_ward_stock_status(
+            self._ward_stock_queryset(request), request
+        ).order_by("name")
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            ser = WardMedicationStockRowSerializer(page, many=True)
+            return self.get_paginated_response(ser.data)
+        return Response(WardMedicationStockRowSerializer(qs, many=True).data)
+
+    @extend_schema(tags=["Pharmacy"], summary="Ward stock stats")
+    @action(detail=False, methods=["get"], url_path="ward-stock-stats")
+    def ward_stock_stats(self, request):
+        qs = self._apply_ward_stock_status(self._ward_stock_queryset(request), request)
+        today = timezone.localdate()
+        try:
+            days = int(request.query_params.get("expiring_within_days") or 90)
+        except (TypeError, ValueError):
+            days = 90
+        threshold = today + timedelta(days=days)
+        total_units = qs.aggregate(s=Sum("store_quantity"))["s"] or Decimal("0")
+        return Response({
+            "total": qs.count(),
+            "out_of_stock": qs.filter(store_quantity=0).count(),
+            "low_stock": qs.filter(
+                store_quantity__gt=0, store_quantity__lte=F("location_min_stock")
+            ).count(),
+            "expiring_soon": qs.filter(
+                store_quantity__gt=0,
+                nearest_expiry__isnull=False,
+                nearest_expiry__lte=threshold,
+                nearest_expiry__gte=today,
+            ).count(),
+            "expired": qs.filter(
+                store_quantity__gt=0, nearest_expiry__lt=today
+            ).count(),
+            "total_units": str(total_units),
+        })
 
     def _dispensary_filtered_queryset(self, request, stock_status=None):
         queryset = self.get_queryset()
@@ -2437,6 +2580,118 @@ class DispenseViewSet(FacilityScopedMixin, viewsets.ReadOnlyModelViewSet):
         )
 
 
+@document_viewset(tag="Pharmacy", resource="ward stock usage", read_only=True)
+class WardStockUsageViewSet(FacilityScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """Saved Ward Care stock usage records linked to patients and procedures."""
+
+    facility_filter_field = "location_clinic"
+    serializer_class = WardStockUsageSerializer
+    pagination_class = FlexiblePageNumberPagination
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    filterset_fields = [
+        "medication",
+        "inventory_item",
+        "patient",
+        "procedure",
+        "nursing_order",
+        "location",
+    ]
+    search_fields = [
+        "usage_id",
+        "medication__name",
+        "batch_number",
+        "patient__first_name",
+        "patient__surname",
+        "patient__patient_id",
+    ]
+    ordering_fields = ["administered_at", "quantity"]
+    ordering = ["-administered_at"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return WardStockUsage.objects.none()
+        qs = WardStockUsage.objects.all().select_related(
+            "medication",
+            "patient",
+            "procedure",
+            "nursing_order",
+            "administered_by",
+            "reversed_by",
+            "inventory_item",
+        )
+        params = self.request.query_params
+        patient_search = (params.get("patient_search") or "").strip()
+        if patient_search:
+            qs = qs.filter(
+                Q(patient__first_name__icontains=patient_search)
+                | Q(patient__surname__icontains=patient_search)
+                | Q(patient__patient_id__icontains=patient_search)
+                | Q(patient__personal_number__icontains=patient_search)
+            )
+        drug_search = (
+            params.get("drug_search") or params.get("medication_search") or ""
+        ).strip()
+        if drug_search:
+            qs = qs.filter(
+                Q(medication__name__icontains=drug_search)
+                | Q(medication__generic_name__icontains=drug_search)
+            )
+        date_from = params.get("date_from") or params.get("administered_at_after")
+        if date_from:
+            qs = qs.filter(administered_at__date__gte=date_from)
+        date_to = params.get("date_to") or params.get("administered_at_before")
+        if date_to:
+            qs = qs.filter(administered_at__date__lte=date_to)
+        return self.scope_queryset(qs)
+
+    def partial_update(self, request, *args, **kwargs):
+        """Edit used/wasted quantity and wastage reason on a saved record."""
+        usage = self.get_object()
+        write = WardStockUsageUpdateSerializer(data=request.data)
+        write.is_valid(raise_exception=True)
+        data = write.validated_data
+        if not data:
+            return Response(
+                {"detail": "Enter a quantity, wastage, wastage reason, or notes."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            usage = update_ward_usage(usage, user=request.user, request=request, **data)
+        except WardStockUsageError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        usage = self.get_queryset().get(pk=usage.pk)
+        return Response(self.get_serializer(usage).data)
+
+    @action(detail=True, methods=["post"], url_path="reverse")
+    def reverse(self, request, pk=None):
+        """Undo a saved record and return its stock to the batch."""
+        usage = self.get_object()
+        try:
+            usage = reverse_ward_usage(usage, user=request.user, request=request)
+        except WardStockUsageError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        usage = self.get_queryset().get(pk=usage.pk)
+        return Response(self.get_serializer(usage).data)
+
+    @extend_schema(tags=["Pharmacy"], summary="Ward stock usage stats")
+    @action(detail=False, methods=["get"], url_path="stats")
+    def stats(self, request):
+        """Summary cards for the current usage filters. Undone records are excluded."""
+        qs = self.filter_queryset(self.get_queryset()).filter(reversed_at__isnull=True)
+        totals = qs.aggregate(
+            total_records=Count("id"),
+            total_used=Coalesce(Sum("quantity"), Decimal("0")),
+            total_wasted=Coalesce(Sum("wasted_quantity"), Decimal("0")),
+            total_patients=Count("patient_id", distinct=True),
+        )
+        return Response({
+            "total_records": totals["total_records"] or 0,
+            "total_used": str(totals["total_used"] or Decimal("0")),
+            "total_wasted": str(totals["total_wasted"] or Decimal("0")),
+            "total_patients": totals["total_patients"] or 0,
+        })
+
+
 @document_viewset(tag="Pharmacy", resource="inventory alerts", read_only=True)
 class InventoryAlertViewSet(FacilityScopedMixin, viewsets.ReadOnlyModelViewSet):
     """ViewSet for inventory alerts (low stock, expiring items)."""
@@ -2615,7 +2870,9 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                 qs = qs.filter(created_at__date__lte=dt)
             except ValueError:
                 pass
-        return qs.select_related("location_clinic", "requested_by", "confirmed_by")
+        return qs.select_related(
+            "location_clinic", "requested_by", "confirmed_by"
+        ).prefetch_related("items__medication")
     
     def get_object(self):
         obj = super().get_object()
@@ -2633,7 +2890,8 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
         from common.list_stats import viewset_queryset_excluding_params
 
         qs = viewset_queryset_excluding_params(self, frozenset({'status', 'page', 'page_size', 'ordering'}))
-        rows = qs.values('status').annotate(count=Count('id'))
+        # Clear default ordering so rows group by status only, not by created_at.
+        rows = qs.order_by().values('status').annotate(count=Count('id'))
         counts = {row['status']: row['count'] for row in rows}
         partially = counts.get('partially_fulfilled', 0)
         fulfilled = counts.get('fulfilled', 0)
@@ -2938,6 +3196,12 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                         dest_qs = dest_qs.filter(
                             Q(location_clinic_id=dest_clinic_id) | Q(location_clinic_id__isnull=True)
                         )
+                    dest_min_stock = inv_item.min_stock_level or item.medication.min_stock_level
+                    if not dest_min_stock and not (
+                        is_central_store_location(dest_location)
+                        or is_hod_store_location(dest_location)
+                    ):
+                        dest_min_stock = Decimal(item.medication.pack_size or 1)
                     dest_inv = dest_qs.order_by('id').first()
                     if dest_inv is None:
                         dest_inv = MedicationInventory.objects.create(
@@ -2947,15 +3211,15 @@ class StockRequestViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
                             location_clinic_id=dest_clinic_id,
                             expiry_date=inv_item.expiry_date,
                             quantity=transfer_qty,
-                            min_stock_level=inv_item.min_stock_level,
+                            min_stock_level=dest_min_stock,
                             unit=inv_item.unit,
                             supplier=dest_supplier,
                         )
                     else:
                         dest_inv.quantity = F('quantity') + transfer_qty
                         update_fields = ['quantity']
-                        if dest_inv.min_stock_level == 0 and inv_item.min_stock_level:
-                            dest_inv.min_stock_level = inv_item.min_stock_level
+                        if dest_inv.min_stock_level == 0 and dest_min_stock:
+                            dest_inv.min_stock_level = dest_min_stock
                             update_fields.append('min_stock_level')
                         if dest_clinic_id is not None and dest_inv.location_clinic_id is None:
                             dest_inv.location_clinic_id = dest_clinic_id

@@ -325,6 +325,9 @@ class ProcedureViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
             'nursing_order__ordered_by',
             'visit',
             'performed_by',
+        ).prefetch_related(
+            'stock_usages__medication',
+            'stock_usages__administered_by',
         )
 
         gender = (self.request.query_params.get('patient_gender') or '').strip().lower()
@@ -389,6 +392,9 @@ class ProcedureViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
             'nursing_order__ordered_by',
             'visit',
             'performed_by',
+        ).prefetch_related(
+            'stock_usages__medication',
+            'stock_usages__administered_by',
         )
         procedure = self.scope_queryset(qs).order_by('-performed_at').first()
         if not procedure:

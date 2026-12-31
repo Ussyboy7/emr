@@ -46,6 +46,12 @@ import {
   type InjectionPerformForm,
 } from '@/lib/nursing/injection-site-options';
 import type { NursingProcedureItem } from '@/lib/nursing/nursing-procedure-queue';
+import {
+  createWardStockLine,
+  validateWardStockLines,
+  type WardStockUsageLine,
+} from '@/lib/nursing/ward-stock-usage';
+import { WardStockUsagePicker } from '@/components/nursing/WardStockUsagePicker';
 
 const TYPE_CONFIG: Record<
   string,
@@ -110,13 +116,19 @@ export function PerformNursingProcedureDialog({
     notes: '',
   });
   const [wardAdmissionNotes, setWardAdmissionNotes] = useState('');
+  const [stockUsageLines, setStockUsageLines] = useState<WardStockUsageLine[]>([]);
 
   const resetForms = () => {
     setInjectionForm(emptyInjectionPerformForm());
     setDressingForm({ dressingType: '', woundCondition: '', observations: '' });
     setMedicationForm({ site: '', administeredTime: '', notes: '' });
     setWardAdmissionNotes('');
+    setStockUsageLines([]);
   };
+  const stockUsageError = useMemo(
+    () => validateWardStockLines(stockUsageLines),
+    [stockUsageLines],
+  );
 
   useEffect(() => {
     if (!open || !procedure) return;
@@ -129,6 +141,9 @@ export function PerformNursingProcedureDialog({
     }
     if (procedure.type === 'medication') {
       setMedicationForm((prev) => ({ ...prev, administeredTime: defaultInjectionAdminTime() }));
+    }
+    if (procedure.type !== 'ward_admission') {
+      setStockUsageLines([createWardStockLine()]);
     }
   }, [open, procedure]);
 
@@ -172,6 +187,8 @@ export function PerformNursingProcedureDialog({
         medicationForm: procedure.type === 'medication' ? medicationForm : undefined,
         wardAdmissionNotes: procedure.type === 'ward_admission' ? wardAdmissionNotes : undefined,
         wards,
+        stockUsageLines:
+          procedure.type === 'ward_admission' ? [] : stockUsageLines,
       });
       const config = TYPE_CONFIG[procedure.type] || TYPE_CONFIG.medication;
       toast.success(`${config.label} completed for ${procedure.patientName}`);
@@ -276,6 +293,13 @@ export function PerformNursingProcedureDialog({
                 </>
               ) : null}
             </div>
+
+            {procedure.type !== 'ward_admission' ? (
+              <WardStockUsagePicker
+                lines={stockUsageLines}
+                onChange={setStockUsageLines}
+              />
+            ) : null}
 
             {procedure.type === 'injection' ? (
               <div className="grid grid-cols-2 gap-4">
@@ -485,7 +509,8 @@ export function PerformNursingProcedureDialog({
               !procedure ||
               (procedure.type === 'injection' && !injectionCanComplete) ||
               (procedure.type === 'dressing' && !dressingCanComplete) ||
-              (procedure.type === 'medication' && !medicationCanComplete)
+              (procedure.type === 'medication' && !medicationCanComplete) ||
+              (procedure.type !== 'ward_admission' && Boolean(stockUsageError))
             }
             className={`text-white ${config?.buttonClass ?? ''}`}
           >

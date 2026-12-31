@@ -255,6 +255,8 @@ class StockRequestWorkflowTest(APITestCase):
         )
         self.assertEqual(ward.location_clinic_id, clinic.id)
         self.assertEqual(ward.quantity, Decimal("50"))
+        # Source minimum 0 falls back to one pack (or 1 unit) so Low Stock works.
+        self.assertEqual(ward.min_stock_level, Decimal("1"))
 
     # -- confirm receipt --
 

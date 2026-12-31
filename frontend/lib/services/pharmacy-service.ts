@@ -700,6 +700,165 @@ class PharmacyService {
   }
 
   /**
+   * Ward stock summary grouped by medication (one row per drug, all batches summed).
+   */
+  async getWardStockSummary(params: {
+    location?: string;
+    page?: number;
+    page_size?: number;
+    search?: string;
+    medication__category?: string;
+    stock_status?: string;
+  }): Promise<{
+    results: Array<
+      Medication & {
+        store_quantity?: string | number;
+        nearest_expiry?: string | null;
+        batch_count?: number;
+        location_min_stock?: string | number;
+      }
+    >;
+    count: number;
+  }> {
+    const query = buildQueryString({ ...(params || {}), __ts: Date.now() } as any);
+    const res = await apiFetch<{
+      results: Array<
+        Medication & {
+          store_quantity?: string | number;
+          nearest_expiry?: string | null;
+          batch_count?: number;
+          location_min_stock?: string | number;
+        }
+      >;
+      count: number;
+    }>(`/pharmacy/inventory/ward-stock/${query}`);
+    return {
+      ...res,
+      results: (res.results || []).map(
+        (m) => normalizeMedication(m as Medication) as typeof m,
+      ),
+    };
+  }
+
+  /**
+   * Ward stock stats for the current filter set (grouped by medication).
+   */
+  async getWardStockStats(params: {
+    location?: string;
+    expiring_within_days?: number;
+    search?: string;
+    medication__category?: string;
+    stock_status?: string;
+  }): Promise<{
+    total: number;
+    out_of_stock: number;
+    low_stock: number;
+    expiring_soon: number;
+    expired: number;
+    total_units: string | number;
+  }> {
+    const query = buildQueryString({
+      location: params.location,
+      expiring_within_days: params.expiring_within_days || undefined,
+      search: params.search || undefined,
+      medication__category: params.medication__category || undefined,
+      stock_status: params.stock_status || undefined,
+    });
+    const path = query
+      ? `/pharmacy/inventory/ward-stock-stats/${query}`
+      : '/pharmacy/inventory/ward-stock-stats/';
+    return apiFetch(path);
+  }
+
+  /**
+   * Saved Ward Care stock usage records (filter by patient, drug and date).
+   */
+  async getWardStockUsages(params?: {
+    page?: number;
+    page_size?: number;
+    patient_search?: string;
+    drug_search?: string;
+    date_from?: string;
+    date_to?: string;
+    patient?: number | string;
+    medication?: number | string;
+  }): Promise<{
+    results: Array<{
+      id: number;
+      usage_id: string;
+      medication: number;
+      medication_name: string;
+      inventory_item: number;
+      batch_number: string;
+      patient: number;
+      patient_name: string;
+      patient_patient_id: string;
+      procedure: number | null;
+      procedure_code: string | null;
+      nursing_order_code: string | null;
+      location: string;
+      quantity: string | number;
+      wasted_quantity: string | number;
+      wastage_reason: string;
+      unit: string;
+      administered_by_name: string | null;
+      administered_at: string;
+      notes: string;
+      reversed_at: string | null;
+      reversed_by_name: string | null;
+      is_reversed: boolean;
+    }>;
+    count: number;
+  }> {
+    const query = buildQueryString(params || {});
+    return apiFetch(`/pharmacy/ward-stock-usages/${query}`);
+  }
+
+  /**
+   * Summary cards for the current ward stock usage filters.
+   */
+  async getWardStockUsageStats(params?: {
+    patient_search?: string;
+    drug_search?: string;
+    date_from?: string;
+    date_to?: string;
+    patient?: number | string;
+    medication?: number | string;
+  }): Promise<{
+    total_records: number;
+    total_used: string | number;
+    total_wasted: string | number;
+    total_patients: number;
+  }> {
+    const query = buildQueryString(params || {});
+    return apiFetch(`/pharmacy/ward-stock-usages/stats/${query}`);
+  }
+
+  /** Edit used/wasted quantity and wastage reason on a saved usage record. */
+  async updateWardStockUsage(
+    id: number,
+    data: {
+      quantity?: number;
+      wasted_quantity?: number;
+      wastage_reason?: string;
+      notes?: string;
+    },
+  ): Promise<any> {
+    return apiFetch(`/pharmacy/ward-stock-usages/${id}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  /** Undo a saved usage record and return its stock to the batch. */
+  async reverseWardStockUsage(id: number): Promise<any> {
+    return apiFetch(`/pharmacy/ward-stock-usages/${id}/reverse/`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  /**
    * Get medication inventory
    */
   async getInventory(params?: {

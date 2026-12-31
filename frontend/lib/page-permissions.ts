@@ -66,6 +66,7 @@ export const ALL_PAGE_PERMISSIONS: PagePermission[] = [
   { id: "/nursing/procedures/history", name: "Procedures History", description: "View procedures history", module: "Nursing" },
   { id: "/nursing/wards", name: "Ward Care", description: "Record observations, execute doctor orders, and manage bed assignments", module: "Nursing" },
   { id: "/nursing/inventory", name: "Ward Stock", description: "Manage ward inventory", module: "Nursing" },
+  { id: "/nursing/inventory/usage", name: "Ward Stock Usage", description: "View saved Ward Care stock usage records", module: "Nursing" },
   { id: "/nursing/requests", name: "Drug and Supply Requests", description: "Request drugs and supplies from Central Store", module: "Nursing" },
   { id: "/nursing/analytics", name: "Analytics", description: "Nursing pool analytics", module: "Nursing" },
 

@@ -9,6 +9,11 @@ import {
   type InjectionPerformForm,
 } from '@/lib/nursing/injection-site-options';
 import type { NursingProcedureItem } from '@/lib/nursing/nursing-procedure-queue';
+import {
+  toWardStockUsagePayload,
+  validateWardStockLines,
+  type WardStockUsageLine,
+} from '@/lib/nursing/ward-stock-usage';
 
 const DRESSING_INTERVENTION_MAP: Record<string, string> = {
   Dressing: 'dressing',
@@ -61,6 +66,7 @@ export async function completeNursingProcedureOrder(params: {
   medicationForm?: MedicationPerformForm;
   wardAdmissionNotes?: string;
   wards?: Array<{ id: number; ward_code?: string; name?: string }>;
+  stockUsageLines?: WardStockUsageLine[];
 }): Promise<void> {
   const {
     procedure,
@@ -70,6 +76,7 @@ export async function completeNursingProcedureOrder(params: {
     medicationForm,
     wardAdmissionNotes,
     wards = [],
+    stockUsageLines = [],
   } = params;
 
   const orderId = parseInt(procedure.id, 10);
@@ -85,6 +92,10 @@ export async function completeNursingProcedureOrder(params: {
   if (procedure.type === 'medication' && medicationForm && !medicationForm.administeredTime.trim()) {
     throw new Error('Enter the time of administration.');
   }
+
+  const stockUsageError = validateWardStockLines(stockUsageLines);
+  if (stockUsageError) throw new Error(stockUsageError);
+  const stockUsages = toWardStockUsagePayload(stockUsageLines);
 
   const typeMap: Record<string, string> = {
     injection: 'injection',
@@ -264,6 +275,7 @@ export async function completeNursingProcedureOrder(params: {
         procedure.type === 'dressing' && dressingForm
           ? DRESSING_INTERVENTION_MAP[dressingForm.dressingType] || ''
           : '',
+      ...(stockUsages.length > 0 ? { stock_usages: stockUsages } : {}),
     }),
   });
 

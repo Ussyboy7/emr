@@ -2,7 +2,9 @@
 Serializers for the Nursing app.
 """
 from datetime import timedelta
+from decimal import Decimal
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
@@ -12,6 +14,7 @@ from patients.photo import patient_photo_url
 from .handoff import is_informational_handoff_order
 from .admission_orders import resolve_active_admission
 from .models import NursingOrder, Procedure
+from pharmacy.models import WardStockUsage
 
 
 class NursingOrderSerializer(serializers.ModelSerializer):
@@ -117,8 +120,60 @@ class NursingOrderSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
+class ProcedureStockUsageSerializer(serializers.ModelSerializer):
+    """Read shape for one ward stock usage line saved with a procedure."""
+
+    medication_name = serializers.CharField(source="medication.name", read_only=True)
+    administered_by_name = serializers.CharField(
+        source="administered_by.get_full_name", read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = WardStockUsage
+        fields = [
+            "id",
+            "usage_id",
+            "medication",
+            "medication_name",
+            "inventory_item",
+            "batch_number",
+            "quantity",
+            "wasted_quantity",
+            "wastage_reason",
+            "unit",
+            "location",
+            "administered_at",
+            "administered_by_name",
+            "reversed_at",
+        ]
+        read_only_fields = fields
+
+
+class ProcedureStockUsageInputSerializer(serializers.Serializer):
+    """One Ward Care batch and quantity used during a procedure."""
+
+    inventory_item = serializers.IntegerField()
+    quantity = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01")
+    )
+    wasted_quantity = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0"), required=False, default=0
+    )
+    wastage_reason = serializers.CharField(
+        required=False, allow_blank=True, max_length=200
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=300)
+
+
 class ProcedureSerializer(serializers.ModelSerializer):
     """Serializer for Procedure model."""
+    
+    stock_usages = ProcedureStockUsageInputSerializer(
+        many=True, write_only=True, required=False
+    )
+    stock_usages_used = ProcedureStockUsageSerializer(
+        source="stock_usages", many=True, read_only=True
+    )
     
     patient_name = serializers.CharField(source='patient.get_full_name', read_only=True)
     patient_patient_id = serializers.CharField(source='patient.patient_id', read_only=True)
@@ -166,6 +221,32 @@ class ProcedureSerializer(serializers.ModelSerializer):
         if nursing_order and patient is None:
             attrs['patient'] = nursing_order.patient
         return attrs
+
+    def create(self, validated_data):
+        stock_usages = validated_data.pop("stock_usages", None) or []
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        from pharmacy.ward_usage import WardStockUsageError, consume_ward_stock
+
+        with transaction.atomic():
+            procedure = super().create(validated_data)
+            for line in stock_usages:
+                try:
+                    consume_ward_stock(
+                        inventory_item_id=line["inventory_item"],
+                        quantity=line["quantity"],
+                        wasted_quantity=line.get("wasted_quantity", 0),
+                        wastage_reason=line.get("wastage_reason", ""),
+                        user=user,
+                        patient=procedure.patient,
+                        procedure=procedure,
+                        nursing_order=procedure.nursing_order,
+                        notes=line.get("notes", ""),
+                        request=request,
+                    )
+                except WardStockUsageError as exc:
+                    raise serializers.ValidationError({"stock_usages": [str(exc)]})
+        return procedure
 
     class Meta:
         model = Procedure

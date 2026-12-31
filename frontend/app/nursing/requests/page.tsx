@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { DashboardLayout } from "@/components/shared/DashboardLayout";
 import { StandardPagination } from "@/components/shared/StandardPagination";
@@ -31,8 +31,12 @@ import {
 type CatalogTab = "all" | "iv_fluids" | "injectables" | "wound" | "consumables";
 
 export default function NursingRequestsPage() {
-  const { ready, handleAuthError } = useNursingPageAuth();
+  const { handleAuthError } = useNursingPageAuth();
+  const hasLoadedRef = useRef(false);
+  const catalogCacheRef = useRef<Map<string, Promise<Medication[]>>>(new Map());
+  const requestSeqRef = useRef(0);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [requests, setRequests] = useState<StockRequest[]>([]);
   const [totalRequests, setTotalRequests] = useState(0);
   const [medicationLookup, setMedicationLookup] = useState<Record<number, Medication>>({});
@@ -56,13 +60,21 @@ export default function NursingRequestsPage() {
   }, []);
   const searchNursingCatalog = useCallback(
     async (term: string): Promise<Medication[]> => {
-      const response = await pharmacyService.getNursingRequisitionCatalog({
-        catalog: catalogTab,
-        search: term,
-        page: 1,
-        page_size: 20,
-      });
-      return response.results || [];
+      const key = `${catalogTab}:${term.trim().toLowerCase()}`;
+      let pending = catalogCacheRef.current.get(key);
+      if (!pending) {
+        pending = pharmacyService
+          .getNursingRequisitionCatalog({
+            catalog: catalogTab,
+            search: term,
+            page: 1,
+            page_size: 20,
+          })
+          .then((response) => response.results || []);
+        catalogCacheRef.current.set(key, pending);
+        pending.catch(() => catalogCacheRef.current.delete(key));
+      }
+      return pending;
     },
     [catalogTab],
   );
@@ -120,8 +132,11 @@ export default function NursingRequestsPage() {
   }, [dateFilter]);
 
   const loadRequests = useCallback(async () => {
+    const requestId = ++requestSeqRef.current;
+    const showSpinner = !hasLoadedRef.current;
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
+      else setRefreshing(true);
       const params: Record<string, string | number> = {
         page: currentPage,
         page_size: itemsPerPage,
@@ -131,14 +146,20 @@ export default function NursingRequestsPage() {
       if (debouncedSearchQuery.trim()) params.search = debouncedSearchQuery.trim();
       Object.assign(params, buildDateParams());
       const response = await pharmacyService.getStockRequests(params);
+      if (requestId !== requestSeqRef.current) return;
       setRequests(response.results || []);
       setTotalRequests(response.count ?? response.results?.length ?? 0);
     } catch (err) {
+      if (requestId !== requestSeqRef.current) return;
       console.error("Error loading nursing requests:", err);
       if (handleAuthError(err)) return;
       toast.error("Failed to load requests");
     } finally {
-      setLoading(false);
+      if (requestId === requestSeqRef.current) {
+        hasLoadedRef.current = true;
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [buildDateParams, currentPage, debouncedSearchQuery, handleAuthError, itemsPerPage, statusFilter]);
 
@@ -165,14 +186,12 @@ export default function NursingRequestsPage() {
   }, [buildDateParams, debouncedSearchQuery, handleAuthError]);
 
   useEffect(() => {
-    if (!ready) return;
     void loadStats();
-  }, [loadStats, ready]);
+  }, [loadStats]);
 
   useEffect(() => {
-    if (!ready) return;
     void loadRequests();
-  }, [loadRequests, ready]);
+  }, [loadRequests]);
 
   const closeNewRequestModal = () => {
     setShowNewRequestModal(false);
@@ -296,7 +315,7 @@ export default function NursingRequestsPage() {
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Select value={dateFilter} onValueChange={setDateFilter}>
+                <Select value={dateFilter} onValueChange={(v) => { setDateFilter(v); setCurrentPage(1); }}>
                   <SelectTrigger className="w-[120px]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Time</SelectItem>
@@ -322,11 +341,17 @@ export default function NursingRequestsPage() {
           </CardContent>
         </Card>
 
-        <div className="flex justify-between px-1">
+        <div className="flex justify-between items-center gap-2 px-1">
           <p className="text-sm text-muted-foreground">
             Showing <span className="font-medium text-foreground">{requests.length}</span> of{" "}
             <span className="font-medium text-foreground">{totalRequests}</span> requests
           </p>
+          {refreshing && (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Updating...
+            </span>
+          )}
         </div>
 
         {/* Requests List */}

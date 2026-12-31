@@ -2,6 +2,8 @@
 Serializers for the Pharmacy app.
 """
 
+from decimal import Decimal
+
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from drf_spectacular.types import OpenApiTypes
@@ -22,6 +24,7 @@ from .models import (
     StockIssueLine,
     DispensaryReceiptLine,
     HodStockIssue,
+    WardStockUsage,
 )
 
 
@@ -189,6 +192,19 @@ class StoreMedicationStockRowSerializer(MedicationSerializer):
             "store_quantity",
             "nearest_expiry",
             "batch_count",
+        ]
+
+
+class WardMedicationStockRowSerializer(StoreMedicationStockRowSerializer):
+    """Ward medication row with stock totals across all batches at one location."""
+
+    location_min_stock = serializers.DecimalField(
+        max_digits=14, decimal_places=2, read_only=True, coerce_to_string=False
+    )
+
+    class Meta(StoreMedicationStockRowSerializer.Meta):
+        fields = list(StoreMedicationStockRowSerializer.Meta.fields) + [
+            "location_min_stock",
         ]
 
 
@@ -1130,6 +1146,95 @@ class StockIssueSerializer(serializers.ModelSerializer):
             "lines",
         ]
         read_only_fields = ["issue_id", "issued_at", "issued_by"]
+
+
+class WardStockUsageSerializer(serializers.ModelSerializer):
+    """Saved ward stock usage record (read only)."""
+
+    medication_name = serializers.CharField(source="medication.name", read_only=True)
+    patient_name = serializers.CharField(
+        source="patient.get_full_name", read_only=True
+    )
+    patient_patient_id = serializers.CharField(
+        source="patient.patient_id", read_only=True
+    )
+    procedure_code = serializers.CharField(
+        source="procedure.procedure_id", read_only=True, allow_null=True
+    )
+    nursing_order_code = serializers.CharField(
+        source="nursing_order.order_id", read_only=True, allow_null=True
+    )
+    administered_by_name = serializers.SerializerMethodField()
+    reversed_by_name = serializers.SerializerMethodField()
+    is_reversed = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_administered_by_name(self, obj):
+        user = getattr(obj, "administered_by", None)
+        if not user:
+            return None
+        full = getattr(user, "get_full_name", lambda: "")() or ""
+        return full.strip() or getattr(user, "username", None)
+
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_reversed_by_name(self, obj):
+        user = getattr(obj, "reversed_by", None)
+        if not user:
+            return None
+        full = getattr(user, "get_full_name", lambda: "")() or ""
+        return full.strip() or getattr(user, "username", None)
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_is_reversed(self, obj):
+        return bool(getattr(obj, "reversed_at", None))
+
+    class Meta:
+        model = WardStockUsage
+        fields = [
+            "id",
+            "usage_id",
+            "medication",
+            "medication_name",
+            "inventory_item",
+            "batch_number",
+            "patient",
+            "patient_name",
+            "patient_patient_id",
+            "procedure",
+            "procedure_code",
+            "nursing_order",
+            "nursing_order_code",
+            "location",
+            "location_clinic",
+            "quantity",
+            "wasted_quantity",
+            "wastage_reason",
+            "unit",
+            "administered_by",
+            "administered_by_name",
+            "administered_at",
+            "notes",
+            "reversed_at",
+            "reversed_by",
+            "reversed_by_name",
+            "is_reversed",
+        ]
+        read_only_fields = fields
+
+
+class WardStockUsageUpdateSerializer(serializers.Serializer):
+    """Editable fields for a saved ward stock usage record."""
+
+    quantity = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"), required=False
+    )
+    wasted_quantity = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0"), required=False
+    )
+    wastage_reason = serializers.CharField(
+        required=False, allow_blank=True, max_length=200
+    )
+    notes = serializers.CharField(required=False, allow_blank=True)
 
 
 class HodStockIssueSerializer(serializers.ModelSerializer):

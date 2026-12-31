@@ -29,6 +29,18 @@ import {
 } from '@/lib/nursing/procedure-description';
 
 // ==================== TYPES ====================
+interface ProcedureStockUsage {
+  id: number;
+  usageId: string;
+  medicationName: string;
+  batchNumber: string;
+  quantity: number;
+  wastedQuantity: number;
+  wastageReason: string;
+  unit: string;
+  reversedAt: string | null;
+}
+
 interface CompletedProcedure {
   id: string;
   type: 'injection' | 'dressing' | 'medication' | 'ward_admission';
@@ -58,6 +70,7 @@ interface CompletedProcedure {
     woundCondition?: string;
     notes?: string;
   };
+  stockUsages: ProcedureStockUsage[];
 }
 
 // Procedures history data will be loaded from API
@@ -213,6 +226,19 @@ function nursingProcedureToHistory(proc: any): CompletedProcedure {
     completedBy: proc.performed_by_name || 'Unknown',
     details,
     record,
+    stockUsages: (Array.isArray(proc.stock_usages_used) ? proc.stock_usages_used : []).map(
+      (u: any): ProcedureStockUsage => ({
+        id: Number(u.id),
+        usageId: String(u.usage_id || ''),
+        medicationName: String(u.medication_name || 'Drug'),
+        batchNumber: String(u.batch_number || ''),
+        quantity: Number(u.quantity || 0),
+        wastedQuantity: Number(u.wasted_quantity || 0),
+        wastageReason: String(u.wastage_reason || ''),
+        unit: String(u.unit || ''),
+        reversedAt: u.reversed_at || null,
+      }),
+    ),
   };
 }
 
@@ -563,6 +589,21 @@ export default function ProceduresHistoryPage() {
                           {procedure.type === 'dressing' && `${procedure.details.woundType || 'Wound care'} - ${procedure.details.woundLocation || 'Location not specified'}`}
                           {procedure.type === 'medication' && (procedure.details.medication || 'Medication administered')}
                         </p>
+                        {procedure.stockUsages.length > 0 && (
+                          <p className="text-[10px] text-teal-700 dark:text-teal-400 mt-1 truncate max-w-[320px]">
+                            Ward stock:{' '}
+                            {procedure.stockUsages
+                              .map(
+                                (u) =>
+                                  `${u.medicationName} ${u.quantity} ${u.unit}` +
+                                  (u.wastedQuantity > 0
+                                    ? ` (wasted ${u.wastedQuantity}${u.wastageReason ? ` - ${u.wastageReason}` : ''})`
+                                    : '') +
+                                  (u.reversedAt ? ' [undone]' : ''),
+                              )
+                              .join('; ')}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </CardContent>
@@ -704,6 +745,41 @@ export default function ProceduresHistoryPage() {
                   <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20">
                     <p className="text-xs text-blue-600 dark:text-blue-400">Notes</p>
                     <p className="text-sm mt-1">{selectedProcedure.record.notes}</p>
+                  </div>
+                )}
+
+                {selectedProcedure.stockUsages.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-sm font-medium">Ward stock used</p>
+                    <div className="border rounded-lg overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-muted/50">
+                          <tr className="text-left text-muted-foreground">
+                            <th className="px-3 py-2 font-medium">Drug</th>
+                            <th className="px-3 py-2 font-medium">Batch</th>
+                            <th className="px-3 py-2 font-medium text-right">Used</th>
+                            <th className="px-3 py-2 font-medium text-right">Wasted</th>
+                            <th className="px-3 py-2 font-medium">Wastage reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {selectedProcedure.stockUsages.map((u) => (
+                            <tr key={u.id} className={u.reversedAt ? 'opacity-60' : ''}>
+                              <td className="px-3 py-2">
+                                {u.medicationName}
+                                {u.reversedAt ? (
+                                  <Badge variant="outline" className="ml-2 text-[10px]">Undone</Badge>
+                                ) : null}
+                              </td>
+                              <td className="px-3 py-2">{u.batchNumber || '—'}</td>
+                              <td className="px-3 py-2 text-right">{u.quantity} {u.unit}</td>
+                              <td className="px-3 py-2 text-right">{u.wastedQuantity} {u.unit}</td>
+                              <td className="px-3 py-2">{u.wastageReason || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 )}
 

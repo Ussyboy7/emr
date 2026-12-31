@@ -28,6 +28,7 @@ PAGE_TO_PERMISSION_MAP: dict[str, str] = {
     "/nursing/procedures/history": "nursing_procedures",
     "/nursing/wards": "nursing_vitals",
     "/nursing/inventory": "nursing_vitals",
+    "/nursing/inventory/usage": "nursing_vitals",
     "/nursing/requests": "nursing_vitals",
     "/consultation": "consultation_view",
     "/consultation/start": "consultation_start",

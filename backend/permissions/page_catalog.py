@@ -56,6 +56,7 @@ ALL_PAGE_IDS: tuple[str, ...] = (
     "/nursing/procedures/history",
     "/nursing/wards",
     "/nursing/inventory",
+    "/nursing/inventory/usage",
     "/nursing/requests",
     "/nursing/analytics",
     "/consultation",
