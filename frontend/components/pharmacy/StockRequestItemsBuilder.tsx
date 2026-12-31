@@ -17,6 +17,11 @@ import { Loader2, Minus, Plus, Search, ShoppingCart } from "lucide-react";
 const MEDICATION_SEARCH_LIMIT = 20;
 const MAX_QUANTITY = 100_000;
 
+function genericNameForMedication(med: Medication | null | undefined): string {
+  if (!med) return "";
+  return (med.generic?.name || med.generic_name || med.name || "").trim();
+}
+
 export type StockRequestLineItem = {
   medication: number;
   quantity: number;
@@ -33,7 +38,14 @@ export type StockRequestItemsBuilderProps = {
   defaultQuantity?: string;
   /** Optional slot above search (e.g. nursing catalog tabs). */
   searchHeader?: ReactNode;
-  filterMedication?: (medication: Medication) => boolean;
+  /** Custom medication search (for example, server-filtered nursing catalog). */
+  searchMedications?: (term: string) => Promise<Medication[]>;
+  /** Show the generic name first, with the brand name below it. */
+  displayGenericName?: boolean;
+  /** Optional placeholder for the drug search input. */
+  searchPlaceholder?: string;
+  /** Show catalog results before the user types a search. */
+  browseWhenEmpty?: boolean;
 };
 
 export function StockRequestItemsBuilder({
@@ -45,7 +57,10 @@ export function StockRequestItemsBuilder({
   addButtonClassName = "bg-blue-600 hover:bg-blue-700",
   defaultQuantity = "1",
   searchHeader,
-  filterMedication,
+  searchMedications,
+  displayGenericName = false,
+  searchPlaceholder = "Search by name or code, then pick from the list...",
+  browseWhenEmpty = false,
 }: StockRequestItemsBuilderProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const [medicationSearch, setMedicationSearch] = useState("");
@@ -67,7 +82,8 @@ export function StockRequestItemsBuilder({
 
   useEffect(() => {
     const term = debouncedSearch.trim();
-    if (!term) {
+    const shouldBrowse = browseWhenEmpty && !!searchMedications;
+    if (!term && !shouldBrowse) {
       setSearchResults([]);
       return;
     }
@@ -75,15 +91,17 @@ export function StockRequestItemsBuilder({
     const run = async () => {
       setSearchLoading(true);
       try {
-        const response = await pharmacyService.getMedications({
-          search: term,
-          page: 1,
-          page_size: MEDICATION_SEARCH_LIMIT,
-        });
+        const fetched = searchMedications
+          ? await searchMedications(term)
+          : (
+              await pharmacyService.getMedications({
+                search: term,
+                page: 1,
+                page_size: MEDICATION_SEARCH_LIMIT,
+              })
+            ).results || [];
         if (cancelled) return;
-        const results = (response.results || []).filter((med) =>
-          filterMedication ? filterMedication(med) : true,
-        );
+        const results = fetched.slice(0, MEDICATION_SEARCH_LIMIT);
         setSearchResults(results);
         for (const med of results) {
           onMedicationLearned(med);
@@ -98,7 +116,7 @@ export function StockRequestItemsBuilder({
     return () => {
       cancelled = true;
     };
-  }, [debouncedSearch, filterMedication, onMedicationLearned]);
+  }, [browseWhenEmpty, debouncedSearch, onMedicationLearned, searchMedications]);
 
   const resetPicker = () => {
     setSelectedMedication(null);
@@ -109,7 +127,7 @@ export function StockRequestItemsBuilder({
 
   const handleAddItem = () => {
     if (!selectedMedication) {
-      toast.error("Select a medication first");
+      toast.error("Select an item first");
       return;
     }
     const packSize = selectedMedication.pack_size ?? 1;
@@ -151,6 +169,51 @@ export function StockRequestItemsBuilder({
   const packSize = selectedMedication?.pack_size ?? 1;
   const maxDisplay =
     packSize > 1 ? Math.floor(MAX_QUANTITY / packSize) : MAX_QUANTITY;
+  const selectedGenericName = genericNameForMedication(selectedMedication);
+  const selectedBrandLine =
+    displayGenericName &&
+    selectedMedication &&
+    selectedGenericName &&
+    selectedGenericName.toLowerCase() !== selectedMedication.name.toLowerCase()
+      ? selectedMedication.name
+      : null;
+
+  const renderMedicationResult = (med: Medication) => {
+    const alreadyAdded = items.some((i) => i.medication === med.id);
+    const resultPackSize = med.pack_size ?? 1;
+    const genericName = genericNameForMedication(med);
+    const resultTitle = displayGenericName && genericName ? genericName : med.name;
+    const brandLine =
+      displayGenericName &&
+      genericName &&
+      genericName.toLowerCase() !== med.name.toLowerCase()
+        ? med.name
+        : null;
+    return (
+      <button
+        key={med.id}
+        type="button"
+        disabled={alreadyAdded}
+        onClick={() => {
+          setSelectedMedication(med);
+          setMedicationSearch("");
+          onMedicationLearned(med);
+        }}
+        className="w-full text-left px-3 py-2 hover:bg-muted text-sm border-b last:border-b-0 disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        <div className="font-medium">{resultTitle}</div>
+        <div className="text-xs text-muted-foreground flex flex-wrap gap-x-2">
+          {brandLine && <span>{brandLine}</span>}
+          <span>
+            {med.code}
+            {med.strength ? ` · ${med.strength}` : ""}
+          </span>
+          {resultPackSize > 1 && <span>Pack of {resultPackSize} units</span>}
+          {alreadyAdded && <span>Already on list</span>}
+        </div>
+      </button>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -160,12 +223,12 @@ export function StockRequestItemsBuilder({
           <p className="text-sm font-medium">
             {items.length === 0
               ? "Your request list"
-              : `Your request (${items.length} drug${items.length === 1 ? "" : "s"})`}
+              : `Your request (${items.length} item${items.length === 1 ? "" : "s"})`}
           </p>
         </div>
         {items.length === 0 ? (
           <p className="text-xs text-muted-foreground py-2">
-            Search below and add each drug. You can add as many as you need before submitting.
+            Search below and add each item. You can add as many as you need before submitting.
           </p>
         ) : (
           <div className="space-y-2">
@@ -173,13 +236,25 @@ export function StockRequestItemsBuilder({
               const med = medicationCache[item.medication];
               const itemPackSize = med?.pack_size ?? 1;
               const displayQty = toDisplayQuantity(item.quantity, itemPackSize);
+              const genericLabel = genericNameForMedication(med);
+              const cartTitle =
+                displayGenericName && med ? genericLabel || med.name : med?.name ?? "Item";
+              const cartBrand =
+                displayGenericName &&
+                med &&
+                cartTitle.toLowerCase() !== med.name.toLowerCase()
+                  ? med.name
+                  : null;
               return (
                 <div
                   key={item.medication}
                   className="flex items-center gap-2 rounded-lg border bg-background p-2"
                 >
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium truncate">{med?.name ?? "Medication"}</p>
+                    <p className="text-sm font-medium truncate">{cartTitle}</p>
+                    {cartBrand && (
+                      <p className="text-xs text-muted-foreground truncate">{cartBrand}</p>
+                    )}
                     <p className="text-xs text-muted-foreground">
                       {formatPackDisplay(item.quantity, itemPackSize)}
                     </p>
@@ -241,13 +316,13 @@ export function StockRequestItemsBuilder({
       </div>
 
       <div className="border rounded-lg p-4 space-y-3">
-        <p className="text-sm font-medium">Add a drug</p>
+        <p className="text-sm font-medium">Add an item</p>
         {searchHeader}
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
             ref={searchRef}
-            placeholder="Search by name or code, then pick from the list..."
+            placeholder={searchPlaceholder}
             value={medicationSearch}
             onChange={(e) => setMedicationSearch(e.target.value)}
             className="pl-9"
@@ -268,45 +343,61 @@ export function StockRequestItemsBuilder({
             !selectedMedication &&
             searchResults.length === 0 && (
               <p className="text-xs text-muted-foreground mt-1">
-                No medications matched your search
-                {filterMedication ? " in this catalog" : ""}.
+                No items matched your search.
               </p>
             )}
           {searchResults.length > 0 && medicationSearch && !selectedMedication && (
-            <div className="absolute top-full left-0 right-0 mt-1 border rounded-lg bg-background shadow-lg z-10 max-h-48 overflow-y-auto">
-              {searchResults.map((med) => {
-                const alreadyAdded = items.some((i) => i.medication === med.id);
-                return (
-                  <button
-                    key={med.id}
-                    type="button"
-                    disabled={alreadyAdded}
-                    onClick={() => {
-                      setSelectedMedication(med);
-                      setMedicationSearch("");
-                      onMedicationLearned(med);
-                    }}
-                    className="w-full text-left px-3 py-2 hover:bg-muted text-sm border-b last:border-b-0 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <div className="font-medium">{med.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {med.code}
-                      {med.strength ? ` · ${med.strength}` : ""}
-                      {alreadyAdded ? " · Already on list" : ""}
-                    </div>
-                  </button>
-                );
-              })}
+            <div className="absolute top-full left-0 right-0 mt-1 border rounded-lg bg-background shadow-lg z-10 max-h-64 overflow-y-auto">
+              {searchResults.map(renderMedicationResult)}
             </div>
           )}
         </div>
+
+        {browseWhenEmpty && !medicationSearch && !selectedMedication && (
+          <div className="border rounded-lg overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b bg-muted/40 text-xs text-muted-foreground">
+              <span>Available items</span>
+              {searchLoading ? (
+                <span className="flex items-center gap-1">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Loading...
+                </span>
+              ) : searchResults.length > 0 ? (
+                <span>{searchResults.length} shown</span>
+              ) : null}
+            </div>
+            {searchLoading ? (
+              <div className="p-4 text-center text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin mx-auto mb-1" />
+                Loading items...
+              </div>
+            ) : searchResults.length === 0 ? (
+              <p className="p-3 text-xs text-muted-foreground">No items in this catalog.</p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto">
+                {searchResults.map(renderMedicationResult)}
+              </div>
+            )}
+          </div>
+        )}
 
         {selectedMedication && (
           <div className="rounded-lg bg-muted/40 border p-3 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="text-sm font-medium">{selectedMedication.name}</p>
-                <p className="text-xs text-muted-foreground">{selectedMedication.code}</p>
+                <p className="text-sm font-medium">
+                  {displayGenericName && selectedGenericName
+                    ? selectedGenericName
+                    : selectedMedication.name}
+                </p>
+                {selectedBrandLine && (
+                  <p className="text-xs text-foreground/80">{selectedBrandLine}</p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  {selectedMedication.code}
+                  {packSize > 1
+                    ? ` · Pack of ${packSize} units`
+                    : ` · Unit: ${selectedMedication.unit || "unit"}`}
+                </p>
               </div>
               <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" onClick={resetPicker}>
                 Change
@@ -335,7 +426,10 @@ export function StockRequestItemsBuilder({
                 />
                 {packSize > 1 && (
                   <p className="text-xs text-muted-foreground mt-1">
-                    {`${Math.max(0, Number.parseInt(requestQuantity || "0", 10) || 0).toLocaleString()} packs = ${(Math.max(0, Number.parseInt(requestQuantity || "0", 10) || 0) * packSize).toLocaleString()} units`}
+                    {(() => {
+                      const qty = Math.max(0, Number.parseInt(requestQuantity || "0", 10) || 0);
+                      return `${qty.toLocaleString()} pack${qty === 1 ? "" : "s"} = ${(qty * packSize).toLocaleString()} units`;
+                    })()}
                   </p>
                 )}
               </div>

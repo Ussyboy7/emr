@@ -144,11 +144,10 @@ class MedicationSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"detail": "Medication code must be unique."}
                 )
-        # Canonical unit: store one of the values the frontend dropdown expects (lowercase)
-        allowed_units = ("tablet", "capsule", "ml", "vial", "box", "pack")
+        # Keep units lowercase (including supply units such as piece, roll, or syringe).
         if "unit" in attrs:
             raw = (attrs.get("unit") or "").strip().lower()
-            attrs["unit"] = raw if raw in allowed_units else "tablet"
+            attrs["unit"] = raw or "tablet"
         return attrs
 
     class Meta:

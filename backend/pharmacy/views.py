@@ -338,6 +338,54 @@ def check_drug_interactions(generic_ids=None, medication_ids=None):
     return interactions
 
 
+NURSING_IV_CATEGORIES = (
+    "IVFluids",
+    "Electrolytes",
+    "ParenteralNutrition",
+    "PlasmaSubstitutes",
+    "Dialysis",
+    "PeritonealDialysis",
+)
+NURSING_WOUND_CATEGORIES = ("WoundCare", "Antiseptics", "Dermatological")
+NURSING_CONSUMABLE_CATEGORIES = (
+    "Consumables",
+    "OralRehydration",
+    "NasalDecongestants",
+    "ThroatLozenges",
+    "Nutritional",
+)
+
+
+def filter_nursing_catalog(qs, catalog):
+    """Filter active medications for a nursing requisition catalog tab."""
+    key = (catalog or "all").strip().lower()
+    if key in ("", "all"):
+        return qs
+    if key == "iv_fluids":
+        return qs.filter(
+            Q(category__in=NURSING_IV_CATEGORIES) | Q(form__icontains="infusion")
+        )
+    if key == "injectables":
+        return qs.filter(
+            Q(form__icontains="inject")
+            | Q(form__icontains="ampoule")
+            | Q(category__in=("Vaccines", "Biologicals", "Insulin", "Anticoagulants"))
+        )
+    if key == "wound":
+        return qs.filter(category__in=NURSING_WOUND_CATEGORIES)
+    if key == "consumables":
+        return qs.filter(
+            Q(category__in=NURSING_CONSUMABLE_CATEGORIES)
+            | Q(form__icontains="syringe")
+            | Q(form__icontains="needle")
+            | Q(form__icontains="catheter")
+            | Q(form__icontains="dressing")
+            | Q(form__icontains="bandage")
+            | Q(code__istartswith="NR-SUP")
+        )
+    return qs
+
+
 @method_decorator(never_cache, name='dispatch')
 @document_viewset(tag="Pharmacy", resource="medications")
 class MedicationViewSet(viewsets.ModelViewSet):
@@ -377,19 +425,32 @@ class MedicationViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Medication not found'}, status=status.HTTP_404_NOT_FOUND)
         return Response(MedicationSerializer(med).data)
 
-    def _annotate_store_stock(self, queryset, location: str, request=None):
+    def _annotate_store_stock(
+        self, queryset, location: str, request=None, central_store_only: bool = False
+    ):
         """
         Annotate medications with inventory aggregates for ``location``.
 
         When multi-clinic is enabled, aggregates match MedicationInventory list
         scoping (facility filter) so card totals agree with View Batches.
+        With ``central_store_only``, always use Central Store (Bode Thomas)
+        stock instead of the requester's active clinic.
         """
         loc = (location or "Store").strip()
         inv_base = MedicationInventory.objects.filter(
             medication_id=OuterRef("pk"),
             location__iexact=loc,
         )
-        if request is not None:
+        if central_store_only:
+            if SystemConfig.is_enabled("multi_clinic_enabled"):
+                from pharmacy.central_store import get_central_store_clinic_id
+
+                central_id = get_central_store_clinic_id()
+                if central_id is None:
+                    inv_base = inv_base.none()
+                else:
+                    inv_base = inv_base.filter(location_clinic_id=central_id)
+        elif request is not None:
             from common.mixins import SCOPE_ALL, SCOPE_UNASSIGNED, resolve_facility_scope
 
             if SystemConfig.is_enabled("multi_clinic_enabled"):
@@ -477,6 +538,35 @@ class MedicationViewSet(viewsets.ModelViewSet):
             ser = StoreMedicationStockRowSerializer(page, many=True)
             return self.get_paginated_response(ser.data)
         ser = StoreMedicationStockRowSerializer(qs, many=True)
+        return Response(ser.data)
+
+    @extend_schema(
+        tags=["Pharmacy"],
+        summary="Nursing requisition catalog",
+        description=(
+            "Active medications for nursing ward requests, filtered on the server "
+            "by catalog tab and generic name."
+        ),
+    )
+    @action(detail=False, methods=["get"], url_path="nursing-catalog")
+    def nursing_catalog(self, request):
+        qs = Medication.objects.filter(is_active=True).select_related("generic")
+        qs = filter_nursing_catalog(qs, request.query_params.get("catalog"))
+        term = (request.query_params.get("search") or "").strip()
+        if term:
+            qs = qs.filter(
+                Q(generic__name__icontains=term)
+                | Q(generic__active_ingredient__icontains=term)
+                | Q(generic_name__icontains=term)
+            )
+        qs = qs.annotate(
+            generic_sort_name=Coalesce("generic__name", "generic_name", "name")
+        ).order_by("generic_sort_name", "name")
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            ser = MedicationSerializer(page, many=True)
+            return self.get_paginated_response(ser.data)
+        ser = MedicationSerializer(qs, many=True)
         return Response(ser.data)
 
     @extend_schema(tags=["Pharmacy"], summary="Store stock stats")

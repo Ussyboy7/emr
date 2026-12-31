@@ -27,6 +27,7 @@ export function inferDoseUnitFromForm(dosageForm?: string | null): PrescriptionD
   if (f.includes("syrup") || f.includes("suspension") || f.includes("solution") || f.includes("oral liquid")) {
     return "ml";
   }
+  if (f.includes("infusion")) return "ml";
   if (f.includes("injection") || f.includes("vial") || f.includes("ampoule")) return "vial";
   if (f.includes("inhaler") || f.includes("puff")) return "puff";
   if (f.includes("cream") || f.includes("ointment") || f.includes("gel") || f.includes("lotion")) return "tube";

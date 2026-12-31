@@ -137,7 +137,7 @@ export function toInventoryUnits(
 export function formatPackDisplay(units: number, packSize?: number | null): string {
   if (!packSize || packSize <= 1) return `${units.toLocaleString()} units`;
   const packs = Math.floor(units / packSize);
-  return `${packs.toLocaleString()} packs (${units.toLocaleString()} units)`;
+  return `${packs.toLocaleString()} pack${packs === 1 ? "" : "s"} (${units.toLocaleString()} units)`;
 }
 
 function pluralizeUnitLabel(unit: string, qty: number): string {

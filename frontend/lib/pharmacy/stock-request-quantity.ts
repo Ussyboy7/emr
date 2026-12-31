@@ -46,7 +46,7 @@ export function formatEditableQuantity(
 ): string {
   if (!packSize || packSize <= 1) return `${displayQty.toLocaleString()} units`;
   const units = toUnitsQuantity(displayQty, packSize);
-  return `${displayQty.toLocaleString()} packs (${units.toLocaleString()} units)`;
+  return `${displayQty.toLocaleString()} pack${displayQty === 1 ? "" : "s"} (${units.toLocaleString()} units)`;
 }
 
 /** Convert user input (packs when pack_size > 1) to API units. */

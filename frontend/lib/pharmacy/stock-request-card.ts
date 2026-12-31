@@ -26,7 +26,8 @@ export function summarizeItemNames(request: StockRequest): string {
 }
 
 export function formatRouteLabel(request: StockRequest): string {
-  const from = request.from_location?.trim() || "Store";
+  const rawFrom = request.from_location?.trim() || "Store";
+  const from = rawFrom.toLowerCase() === "store" ? "Central Store" : rawFrom;
   const to = request.to_location?.trim() || "Dispensary";
   return `${from} → ${to}`;
 }

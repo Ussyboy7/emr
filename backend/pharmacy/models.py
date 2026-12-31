@@ -157,6 +157,7 @@ class Medication(models.Model):
         ("Photosensitising", "Photosensitising agents"),
         ("Sunscreens", "Sunscreens & photoprotectives"),
         ("WoundCare", "Wound-care agents"),
+        ("Consumables", "Consumables / medical supplies"),
         ("Antiseptics", "Antiseptics & disinfectants"),
         ("Diagnostic", "Diagnostic agents"),
         ("ContrastMedia", "Contrast media"),

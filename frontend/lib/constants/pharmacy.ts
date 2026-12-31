@@ -97,6 +97,7 @@ export const MEDICATION_CATEGORIES = [
   { value: 'Photosensitising', label: 'Photosensitising agents' },
   { value: 'Sunscreens', label: 'Sunscreens & photoprotectives' },
   { value: 'WoundCare', label: 'Wound-care agents' },
+  { value: 'Consumables', label: 'Consumables / medical supplies' },
   { value: 'Antiseptics', label: 'Antiseptics & disinfectants' },
   { value: 'Diagnostic', label: 'Diagnostic agents' },
   { value: 'ContrastMedia', label: 'Contrast media' },
@@ -154,7 +155,29 @@ export const MEDICATION_CATEGORIES = [
   { value: 'Other', label: 'Other' },
 ];
 
-export const DOSAGE_FORMS = ['Tablet', 'Capsule', 'Softgel Capsule', 'Syrup', 'Injection', 'Cream', 'Ointment', 'Drops', 'Inhaler', 'Suspension', 'Powder', 'Lozenge', 'Suppository', 'Patch', 'Gel', 'Spray', 'Solution', 'Other'];
+export const DOSAGE_FORMS = ['Tablet', 'Capsule', 'Softgel Capsule', 'Syrup', 'Injection', 'Infusion', 'Cream', 'Ointment', 'Drops', 'Inhaler', 'Suspension', 'Powder', 'Lozenge', 'Suppository', 'Patch', 'Gel', 'Spray', 'Solution', 'Other'];
+
+export const MEDICATION_UNIT_OPTIONS = [
+  { value: 'tablet', label: 'Tablet' },
+  { value: 'capsule', label: 'Capsule' },
+  { value: 'ml', label: 'Milliliter (ml)' },
+  { value: 'vial', label: 'Vial' },
+  { value: 'box', label: 'Box' },
+  { value: 'pack', label: 'Pack' },
+  { value: 'sachet', label: 'Sachet' },
+  { value: 'drop', label: 'Drop' },
+  { value: 'ampoule', label: 'Ampoule' },
+  { value: 'suppository', label: 'Suppository' },
+  { value: 'inhaler', label: 'Inhaler' },
+  { value: 'patch', label: 'Patch' },
+  { value: 'cream', label: 'Cream' },
+  { value: 'ointment', label: 'Ointment' },
+  { value: 'syringe', label: 'Syringe' },
+  { value: 'bottle', label: 'Bottle' },
+  { value: 'piece', label: 'Piece' },
+  { value: 'roll', label: 'Roll' },
+  { value: 'pair', label: 'Pair' },
+] as const;
 
 export const MEDICATION_STRENGTHS = [
   // Solids (mg)

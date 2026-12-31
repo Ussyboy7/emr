@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { StockRequest } from "@/lib/services";
 import {
   buildStockRequestCardMeta,
+  formatRouteLabel,
   formatStockRequestItemLine,
   getStockRequestPrimaryTitle,
   isPartialFulfillment,
@@ -35,6 +36,13 @@ const baseRequest: StockRequest = {
 };
 
 describe("stock-request-card helpers", () => {
+  it("labels the store as Central Store in route text", () => {
+    expect(formatRouteLabel(baseRequest)).toBe("Central Store → Dispensary");
+    expect(formatRouteLabel({ ...baseRequest, from_location: "", to_location: "Ward Care" })).toBe(
+      "Central Store → Ward Care",
+    );
+  });
+
   it("summarizes single and multiple item names", () => {
     expect(summarizeItemNames(baseRequest)).toBe("Amlong 5mg");
     expect(

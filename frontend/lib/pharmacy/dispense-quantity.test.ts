@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canChoosePrescriptionQuantityEntryMode,
   formatInventoryStockDisplay,
+  formatPackDisplay,
   getDefaultQuantityEntryModeForPrescription,
   getPrescriptionDispenseMode,
   toInventoryUnits,
@@ -43,6 +44,11 @@ describe("prescription dispense quantity", () => {
         prescribedUnit: "ml",
       })
     ).toBe("pack");
+  });
+
+  it("formats pack display with singular and plural pack labels", () => {
+    expect(formatPackDisplay(10, 10)).toBe("1 pack (10 units)");
+    expect(formatPackDisplay(20, 10)).toBe("2 packs (20 units)");
   });
 
   it("formats inventory stock with packs and unit label", () => {

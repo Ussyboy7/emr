@@ -17,7 +17,7 @@ import { toast } from "sonner";
 import { pharmacyService, type Medication } from "@/lib/services";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { usePharmacyPageAuth } from "@/hooks/use-pharmacy-page-auth";
-import { MEDICATION_CATEGORIES, MEDICATION_STRENGTHS, MEDICATION_MANUFACTURERS, DOSAGE_FORMS } from "@/lib/constants/pharmacy";
+import { MEDICATION_CATEGORIES, MEDICATION_STRENGTHS, MEDICATION_MANUFACTURERS, MEDICATION_UNIT_OPTIONS, DOSAGE_FORMS } from "@/lib/constants/pharmacy";
 import { Plus, Search, Edit, Eye, Pill, Loader2 } from "lucide-react";
 import { DEFAULT_CATALOG_PAGE_SIZE } from '@/lib/pagination-constants';
 
@@ -553,22 +553,11 @@ export default function DrugMasterPage() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="tablet">Tablet</SelectItem>
-                    <SelectItem value="capsule">Capsule</SelectItem>
-                    <SelectItem value="ml">Milliliter (ml)</SelectItem>
-                    <SelectItem value="vial">Vial</SelectItem>
-                    <SelectItem value="box">Box</SelectItem>
-                    <SelectItem value="pack">Pack</SelectItem>
-                    <SelectItem value="sachet">Sachet</SelectItem>
-                    <SelectItem value="drop">Drop</SelectItem>
-                    <SelectItem value="ampoule">Ampoule</SelectItem>
-                    <SelectItem value="suppository">Suppository</SelectItem>
-                    <SelectItem value="inhaler">Inhaler</SelectItem>
-                    <SelectItem value="patch">Patch</SelectItem>
-                    <SelectItem value="cream">Cream</SelectItem>
-                    <SelectItem value="ointment">Ointment</SelectItem>
-                    <SelectItem value="syringe">Syringe</SelectItem>
-                    <SelectItem value="bottle">Bottle</SelectItem>
+                    {MEDICATION_UNIT_OPTIONS.map((unit) => (
+                      <SelectItem key={unit.value} value={unit.value}>
+                        {unit.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -765,12 +754,11 @@ export default function DrugMasterPage() {
                     <SelectValue placeholder="Select unit" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="tablet">Tablet</SelectItem>
-                    <SelectItem value="capsule">Capsule</SelectItem>
-                    <SelectItem value="ml">Milliliter (ml)</SelectItem>
-                    <SelectItem value="vial">Vial</SelectItem>
-                    <SelectItem value="box">Box</SelectItem>
-                    <SelectItem value="pack">Pack</SelectItem>
+                    {MEDICATION_UNIT_OPTIONS.map((unit) => (
+                      <SelectItem key={unit.value} value={unit.value}>
+                        {unit.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

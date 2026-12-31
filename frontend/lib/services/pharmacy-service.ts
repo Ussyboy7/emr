@@ -125,6 +125,9 @@ export interface Medication {
   prescription_required?: boolean;
   min_stock_level?: number;
   is_active: boolean;
+  store_quantity?: string | number;
+  nearest_expiry?: string | null;
+  batch_count?: number;
 }
 
 export interface GenericMedication {
@@ -570,6 +573,32 @@ class PharmacyService {
   }> {
     const query = buildQueryString({ ...(params || {}), __ts: Date.now() } as any);
     return apiFetch(`/pharmacy/medications/store-stock-stats/${query}`);
+  }
+
+  /**
+   * Nursing requisition catalog with server-side tab and generic-name
+   * filtering, plus Central Store stock.
+   */
+  async getNursingRequisitionCatalog(params: {
+    catalog?: "all" | "iv_fluids" | "injectables" | "wound" | "consumables";
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<{ results: Medication[]; count: number }> {
+    const query = buildQueryString({
+      catalog: params.catalog,
+      search: params.search,
+      page: params.page,
+      page_size: params.page_size,
+      __ts: Date.now(),
+    } as any);
+    const res = await apiFetch<{ results: Medication[]; count: number }>(
+      `/pharmacy/medications/nursing-catalog/${query}`
+    );
+    return {
+      ...res,
+      results: (res.results || []).map((m) => normalizeMedication(m)),
+    };
   }
 
   /**

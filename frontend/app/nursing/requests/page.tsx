@@ -30,39 +30,6 @@ import {
 
 type CatalogTab = "all" | "iv_fluids" | "injectables" | "wound" | "consumables";
 
-const IV_FLUID_CATEGORIES = new Set([
-  "IVFluids",
-  "Electrolytes",
-  "ParenteralNutrition",
-  "PlasmaSubstitutes",
-  "Dialysis",
-  "PeritonealDialysis",
-]);
-const WOUND_CATEGORIES = new Set(["WoundCare", "Antiseptics", "Dermatological"]);
-
-function medicationMatchesCatalog(m: Medication, tab: CatalogTab): boolean {
-  if (tab === "all") return true;
-  const cat = m.category || "";
-  const form = (m.form || "").toLowerCase();
-  if (tab === "iv_fluids") return IV_FLUID_CATEGORIES.has(cat);
-  if (tab === "injectables") {
-    return (
-      form.includes("inject") ||
-      form.includes("ampoule") ||
-      ["Vaccines", "Biologicals", "Insulin", "Anticoagulants"].some((k) => cat.includes(k) || cat === k)
-    );
-  }
-  if (tab === "wound") return WOUND_CATEGORIES.has(cat);
-  if (tab === "consumables") {
-    return (
-      ["OralRehydration", "NasalDecongestants", "ThroatLozenges", "Nutritional"].includes(cat) ||
-      form.includes("syringe") ||
-      form.includes("needle")
-    );
-  }
-  return true;
-}
-
 export default function NursingRequestsPage() {
   const { ready, handleAuthError } = useNursingPageAuth();
   const [loading, setLoading] = useState(true);
@@ -87,14 +54,22 @@ export default function NursingRequestsPage() {
   const learnMedication = useCallback((med: Medication) => {
     setMedicationLookup((prev) => ({ ...prev, [med.id]: med }));
   }, []);
-  const catalogFilter = useCallback(
-    (med: Medication) => medicationMatchesCatalog(med, catalogTab),
+  const searchNursingCatalog = useCallback(
+    async (term: string): Promise<Medication[]> => {
+      const response = await pharmacyService.getNursingRequisitionCatalog({
+        catalog: catalogTab,
+        search: term,
+        page: 1,
+        page_size: 20,
+      });
+      return response.results || [];
+    },
     [catalogTab],
   );
   const catalogSearchHeader = useMemo(
     () => (
       <div>
-        <Label className="text-xs text-muted-foreground">Requisition catalog (narrows search)</Label>
+        <Label className="text-xs text-muted-foreground">Central Store catalog</Label>
         <div className="flex flex-wrap gap-2 mt-1">
           {(
             [
@@ -207,11 +182,11 @@ export default function NursingRequestsPage() {
   };
 
   const handleCreateRequest = async () => {
-    if (requestItems.length === 0) { toast.error("Please add at least one medication"); return; }
+    if (requestItems.length === 0) { toast.error("Please add at least one drug or supply"); return; }
     try {
       setCreatingRequest(true);
       await pharmacyService.createNursingStockRequest({ items: requestItems, notes: requestNotes });
-      toast.success("Drug request submitted to Dispensary");
+      toast.success("Drug and supply request submitted to Central Store");
       closeNewRequestModal();
       await loadRequests();
       await loadStats();
@@ -257,9 +232,9 @@ export default function NursingRequestsPage() {
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-foreground flex items-center gap-3">
               <Send className="h-8 w-8 text-teal-500" />
-              Drug Requests
+              Request Drugs and Supplies
             </h1>
-            <p className="text-muted-foreground mt-1">Request medications from Central Store to Ward Care</p>
+            <p className="text-muted-foreground mt-1">Request drugs and supplies from Central Store to Ward Care</p>
           </div>
           <div className="flex gap-2">
             <Button asChild variant="outline" size="sm">
@@ -301,7 +276,7 @@ export default function NursingRequestsPage() {
             <CardContent className="p-4 flex items-center gap-3">
               <CheckCircle2 className="h-5 w-5 text-yellow-600 flex-shrink-0" />
               <p className="text-sm text-yellow-800 dark:text-yellow-300">
-                <span className="font-semibold">{stats.awaitingConfirmation}</span> request(s) issued by Dispensary — confirm receipt to update ward stock.
+                <span className="font-semibold">{stats.awaitingConfirmation}</span> request(s) issued by Central Store — confirm receipt to update ward stock.
               </p>
             </CardContent>
           </Card>
@@ -368,7 +343,7 @@ export default function NursingRequestsPage() {
               <CardContent className="py-12 text-center text-muted-foreground">
                 <Package className="h-12 w-12 mx-auto mb-4 opacity-50" />
                 <p className="font-medium mb-1">No requests found</p>
-                <p className="text-sm mb-4">Submit a request to get medications from the Dispensary</p>
+                <p className="text-sm mb-4">Submit a request to get drugs and supplies from Central Store</p>
                 <Button onClick={() => setShowNewRequestModal(true)} className="bg-teal-600 hover:bg-teal-700">
                   <Plus className="h-4 w-4 mr-2" />
                   New Request
@@ -419,9 +394,9 @@ export default function NursingRequestsPage() {
         >
           <DialogContent className="w-[95vw] sm:max-w-[700px] max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Request Drugs from Central Store</DialogTitle>
+              <DialogTitle>Request Drugs and Supplies from Central Store</DialogTitle>
               <DialogDescription>
-                Add one or more drugs to the list below, then submit a single request to Central Store for Ward Care stock.
+                Add one or more drugs or supplies to the list below, then submit a single request to Central Store for Ward Care stock.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
@@ -431,10 +406,13 @@ export default function NursingRequestsPage() {
                 onItemsChange={setRequestItems}
                 medicationCache={medicationLookup}
                 onMedicationLearned={learnMedication}
-                defaultQuantity="10"
+                defaultQuantity="1"
                 addButtonClassName="bg-teal-600 hover:bg-teal-700"
                 searchHeader={catalogSearchHeader}
-                filterMedication={catalogFilter}
+                searchMedications={searchNursingCatalog}
+                searchPlaceholder="Search by generic name, e.g. Paracetamol..."
+                displayGenericName
+                browseWhenEmpty
               />
               <div>
                 <Label>Notes (optional)</Label>
@@ -457,7 +435,7 @@ export default function NursingRequestsPage() {
                 {creatingRequest
                   ? "Submitting..."
                   : requestItems.length > 0
-                    ? `Submit request (${requestItems.length} drug${requestItems.length === 1 ? "" : "s"})`
+                    ? `Submit request (${requestItems.length} item${requestItems.length === 1 ? "" : "s"})`
                     : "Submit request"}
               </Button>
             </DialogFooter>
@@ -486,7 +464,7 @@ export default function NursingRequestsPage() {
           <DialogContent className={MODAL_SIZES.sm2}>
             <DialogHeader>
               <DialogTitle>Confirm Stock Receipt</DialogTitle>
-              <DialogDescription>Verify you have received the issued medications into the ward</DialogDescription>
+              <DialogDescription>Verify you have received the issued drugs and supplies into the ward</DialogDescription>
             </DialogHeader>
             {selectedRequest && (
               <div className="space-y-4">
@@ -502,7 +480,7 @@ export default function NursingRequestsPage() {
                   </div>
                 </div>
                 <div className="bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 rounded-lg p-3 text-sm text-teal-800 dark:text-teal-300">
-                  Confirming receipt will add these medications to your Ward Care stock from Central Store.
+                  Confirming receipt will add these drugs and supplies to your Ward Care stock from Central Store.
                 </div>
                 <div>
                   <Label>Notes (optional)</Label>
