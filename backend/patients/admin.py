@@ -122,9 +122,9 @@ class AnnualCheckupExemptionAdmin(admin.ModelAdmin):
 
 @admin.register(MedicalHistory)
 class MedicalHistoryAdmin(admin.ModelAdmin):
-    list_display = ['patient', 'updated_at', 'updated_by']
+    list_display = ['patient', 'history_completed_at', 'history_skipped_at', 'updated_at', 'updated_by']
     search_fields = ['patient__surname', 'patient__first_name']
-    readonly_fields = ['updated_at']
+    readonly_fields = ['updated_at', 'history_completed_at', 'history_skipped_at']
 
 
 @admin.register(PatientRecordsNote)

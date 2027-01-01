@@ -542,18 +542,38 @@ class VitalReadingSerializer(serializers.ModelSerializer):
 
 class MedicalHistorySerializer(serializers.ModelSerializer):
     """Serializer for MedicalHistory model."""
-    
+
     patient_name = serializers.CharField(source='patient.get_full_name', read_only=True)
-    
+    updated_by_name = serializers.SerializerMethodField()
+    history_skipped_by_name = serializers.SerializerMethodField()
+
+    def get_updated_by_name(self, obj):
+        user = obj.updated_by
+        if not user:
+            return None
+        return user.get_full_name() or user.username
+
+    def get_history_skipped_by_name(self, obj):
+        user = obj.history_skipped_by
+        if not user:
+            return None
+        return user.get_full_name() or user.username
+
     class Meta:
         model = MedicalHistory
         fields = [
             'id', 'patient', 'patient_name',
             'allergies', 'diagnoses', 'current_medications',
             'surgical_history', 'family_history', 'social_history',
-            'updated_at', 'updated_by',
+            'updated_at', 'updated_by', 'updated_by_name',
+            'history_completed_at', 'history_skipped_at',
+            'history_skipped_by', 'history_skipped_by_name',
         ]
-        read_only_fields = ['id', 'updated_at']
+        read_only_fields = [
+            'id', 'updated_at', 'updated_by', 'updated_by_name',
+            'history_completed_at', 'history_skipped_at',
+            'history_skipped_by', 'history_skipped_by_name',
+        ]
 
 
 class MedicalCertificateSerializer(serializers.ModelSerializer):

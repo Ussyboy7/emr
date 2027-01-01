@@ -24,10 +24,10 @@ import { Textarea } from '@/components/ui/textarea';
 import type { ConsultationRoomPatient } from '@/lib/consultation/room-types';
 import { patientService } from '@/lib/services';
 import { resolvePatientNumericId } from '@/lib/utils/patient-id';
-import { AlertTriangle, FileText, Loader2, Plus, Save, Trash2, X } from 'lucide-react';
+import { AlertTriangle, FileText, Loader2, Plus, Save, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { MODAL_SIZES } from '@/components/ui/modal-sizes';
-import type { Dispatch, SetStateAction } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
 export type MedicalHistoryFormState = {
   allergies: string[];
@@ -48,6 +48,76 @@ export type MedicalHistoryFormState = {
   };
 };
 
+function cloneMedicalHistoryForm(form: MedicalHistoryFormState): MedicalHistoryFormState {
+  return {
+    allergies: Array.isArray(form?.allergies) ? [...form.allergies] : [],
+    diagnoses: Array.isArray(form?.diagnoses) ? form.diagnoses.map((item) => ({ ...item })) : [],
+    surgicalHistory: Array.isArray(form?.surgicalHistory)
+      ? form.surgicalHistory.map((item) => ({ ...item }))
+      : [],
+    familyHistory: Array.isArray(form?.familyHistory)
+      ? form.familyHistory.map((item) => ({ ...item }))
+      : [],
+    socialHistory: {
+      smoking: form?.socialHistory?.smoking || '',
+      alcohol: form?.socialHistory?.alcohol || '',
+      exercise: form?.socialHistory?.exercise || '',
+      occupation: form?.socialHistory?.occupation || '',
+    },
+  };
+}
+
+function sanitizeMedicalHistoryForm(form: MedicalHistoryFormState): MedicalHistoryFormState {
+  const seenAllergies = new Set<string>();
+  const allergies = form.allergies
+    .map((item) => item.trim())
+    .filter((item) => {
+      if (!item) return false;
+      const key = item.toLowerCase();
+      if (seenAllergies.has(key)) return false;
+      seenAllergies.add(key);
+      return true;
+    });
+
+  const diagnoses = form.diagnoses
+    .map((item) => ({
+      code: (item.code || '').trim(),
+      name: (item.name || '').trim(),
+      status: (item.status || 'Active').trim() || 'Active',
+      diagnosedDate: (item.diagnosedDate || '').trim(),
+      ...(item.treatingDoctor ? { treatingDoctor: item.treatingDoctor.trim() } : {}),
+    }))
+    .filter((item) => item.name || item.code);
+
+  const surgicalHistory = form.surgicalHistory
+    .map((item) => ({
+      procedure: (item.procedure || '').trim(),
+      date: (item.date || '').trim(),
+      hospital: (item.hospital || '').trim(),
+    }))
+    .filter((item) => item.procedure || item.date || item.hospital);
+
+  const familyHistory = form.familyHistory
+    .map((item) => ({
+      relation: (item.relation || '').trim(),
+      condition: (item.condition || '').trim(),
+    }))
+    .filter((item) => item.relation || item.condition);
+
+  return {
+    allergies,
+    diagnoses,
+    surgicalHistory,
+    familyHistory,
+    socialHistory: {
+      smoking: (form.socialHistory.smoking || '').trim(),
+      alcohol: (form.socialHistory.alcohol || '').trim(),
+      exercise: (form.socialHistory.exercise || '').trim(),
+      occupation: (form.socialHistory.occupation || '').trim(),
+    },
+  };
+}
+
 export type ConsultationRoomEditMedicalHistoryDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -55,10 +125,95 @@ export type ConsultationRoomEditMedicalHistoryDialogProps = {
   medicalHistory: MedicalHistoryFormState;
   setMedicalHistory: Dispatch<SetStateAction<MedicalHistoryFormState>>;
   loadingMedicalHistory: boolean;
-  setLoadingMedicalHistory: (loading: boolean) => void;
+  mode?: 'first_visit' | 'update';
+  onSaved?: () => void | Promise<void>;
+  onSkip?: () => void | Promise<void>;
 };
 
-export function ConsultationRoomEditMedicalHistoryDialog({ open, onOpenChange, currentPatient, medicalHistory, setMedicalHistory, loadingMedicalHistory, setLoadingMedicalHistory }: ConsultationRoomEditMedicalHistoryDialogProps) {
+export function ConsultationRoomEditMedicalHistoryDialog({
+  open,
+  onOpenChange,
+  currentPatient,
+  medicalHistory: initialMedicalHistory,
+  setMedicalHistory: setParentMedicalHistory,
+  loadingMedicalHistory,
+  mode = 'update',
+  onSaved,
+  onSkip,
+}: ConsultationRoomEditMedicalHistoryDialogProps) {
+  const [medicalHistory, setMedicalHistory] = useState<MedicalHistoryFormState>(() =>
+    cloneMedicalHistoryForm(initialMedicalHistory),
+  );
+  const [newAllergy, setNewAllergy] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [isSkipping, setIsSkipping] = useState(false);
+  const wasOpenRef = useRef(false);
+  const isFirstVisit = mode === 'first_visit';
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setMedicalHistory(cloneMedicalHistoryForm(initialMedicalHistory));
+      setNewAllergy('');
+    }
+    wasOpenRef.current = open;
+  }, [open, initialMedicalHistory]);
+
+  const addAllergy = () => {
+    const value = newAllergy.trim();
+    if (!value) return;
+    setMedicalHistory(prev => {
+      if (prev.allergies.some(a => a.trim().toLowerCase() === value.toLowerCase())) {
+        return prev;
+      }
+      return { ...prev, allergies: [...prev.allergies, value] };
+    });
+    setNewAllergy('');
+  };
+
+  const handleSave = async () => {
+    if (!currentPatient || isSaving || isSkipping) return;
+    setIsSaving(true);
+    try {
+      const patientIdStr = currentPatient.patientId || currentPatient.id;
+      const numericPatientId = await resolvePatientNumericId(patientIdStr);
+      const cleaned = sanitizeMedicalHistoryForm(medicalHistory);
+
+      await patientService.updatePatientHistory(numericPatientId, {
+        allergies: cleaned.allergies,
+        diagnoses: cleaned.diagnoses,
+        surgical_history: cleaned.surgicalHistory,
+        family_history: cleaned.familyHistory,
+        social_history: cleaned.socialHistory,
+      });
+
+      setParentMedicalHistory(cleaned);
+      await onSaved?.();
+      toast.success(isFirstVisit ? 'Medical history saved' : 'Medical history updated');
+      onOpenChange(false);
+    } catch (err: any) {
+      console.error('Error updating medical history:', err);
+      toast.error(err?.message || 'Failed to update medical history');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSkip = async () => {
+    if (isSaving || isSkipping) return;
+    setIsSkipping(true);
+    try {
+      if (onSkip) {
+        await onSkip();
+      }
+      onOpenChange(false);
+    } catch (err: any) {
+      console.error('Error skipping medical history:', err);
+      toast.error(err?.message || 'Failed to save skip. Try again.');
+    } finally {
+      setIsSkipping(false);
+    }
+  };
+
   return (
     <>
       {/* Edit Medical History Dialog */}
@@ -67,10 +222,12 @@ export function ConsultationRoomEditMedicalHistoryDialog({ open, onOpenChange, c
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FileText className="h-5 w-5 text-blue-500" />
-              Edit Medical History
+              {isFirstVisit ? 'Patient Medical History' : 'Update History'}
             </DialogTitle>
             <DialogDescription>
-              Update surgical history, family history, and social history for {currentPatient?.name}
+              {isFirstVisit
+                ? `Fill this patient-level history once for ${currentPatient?.name || 'this patient'}. Use Skip for now to continue and update it later.`
+                : `Update the patient-level medical history for ${currentPatient?.name || 'this patient'}.`}
             </DialogDescription>
           </DialogHeader>
           
@@ -83,21 +240,26 @@ export function ConsultationRoomEditMedicalHistoryDialog({ open, onOpenChange, c
             <div className="space-y-6 py-4">
               {/* Allergies */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <Label className="text-sm font-medium">Allergies</Label>
+                <Label className="text-sm font-medium">Allergies</Label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    value={newAllergy}
+                    onChange={(e) => setNewAllergy(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addAllergy();
+                      }
+                    }}
+                    placeholder="Enter allergy name"
+                    className="sm:max-w-sm"
+                  />
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      const newAllergy = prompt('Enter allergy name:');
-                      if (newAllergy && newAllergy.trim()) {
-                        setMedicalHistory(prev => ({
-                          ...prev,
-                          allergies: [...prev.allergies, newAllergy.trim()],
-                        }));
-                      }
-                    }}
+                    onClick={addAllergy}
+                    disabled={!newAllergy.trim()}
                   >
                     <Plus className="h-3 w-3 mr-1" />
                     Add Allergy
@@ -506,38 +668,24 @@ export function ConsultationRoomEditMedicalHistoryDialog({ open, onOpenChange, c
             </div>
           )}
           
-          <DialogFooter>
-            <Button variant="outline" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button 
-              onClick={async () => {
-                if (!currentPatient) return;
-                setLoadingMedicalHistory(true);
-                try {
-                  const patientIdStr = currentPatient.patientId || currentPatient.id;
-                  const numericPatientId = await resolvePatientNumericId(patientIdStr);
-                  
-                  await patientService.updatePatientHistory(numericPatientId, {
-                    allergies: medicalHistory.allergies,
-                    diagnoses: medicalHistory.diagnoses,
-                    surgical_history: medicalHistory.surgicalHistory,
-                    family_history: medicalHistory.familyHistory,
-                    social_history: medicalHistory.socialHistory,
-                  });
-                  
-                  toast.success('Medical history updated successfully');
-                  onOpenChange(false);
-                } catch (err: any) {
-                  console.error('Error updating medical history:', err);
-                  toast.error(err.message || 'Failed to update medical history');
-                } finally {
-                  setLoadingMedicalHistory(false);
-                }
-              }}
-              disabled={loadingMedicalHistory}
-            >
-              {loadingMedicalHistory ? (
+          <DialogFooter className={isFirstVisit ? 'gap-2 sm:justify-between' : undefined}>
+            {isFirstVisit ? (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => void handleSkip()}
+                disabled={isSaving || isSkipping}
+              >
+                {isSkipping ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
+                Skip for now
+              </Button>
+            ) : (
+              <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving || isSkipping}>
+                Cancel
+              </Button>
+            )}
+            <Button onClick={() => void handleSave()} disabled={loadingMedicalHistory || isSaving || isSkipping}>
+              {isSaving ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                   Saving...
@@ -545,7 +693,7 @@ export function ConsultationRoomEditMedicalHistoryDialog({ open, onOpenChange, c
               ) : (
                 <>
                   <Save className="h-4 w-4 mr-2" />
-                  Save Changes
+                  {isFirstVisit ? 'Save History' : 'Save Changes'}
                 </>
               )}
             </Button>

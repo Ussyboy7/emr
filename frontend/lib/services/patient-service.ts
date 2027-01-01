@@ -513,6 +513,15 @@ class PatientService {
     });
   }
 
+  /**
+   * Skip the first-visit medical history form so it is not shown again.
+   */
+  async skipPatientHistory(patientId: number): Promise<Record<string, unknown>> {
+    return apiFetch<any>(`/patients/${patientId}/skip-history/`, {
+      method: 'POST',
+    });
+  }
+
   /** List Medical Records administrative notes for a patient. */
   async getRecordsNotes(patientId: number): Promise<PatientRecordsNote[]> {
     return apiFetch<PatientRecordsNote[]>(`/patients/${patientId}/records-notes/`);

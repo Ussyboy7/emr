@@ -858,6 +858,23 @@ class MedicalHistory(models.Model):
         null=True,
         related_name="updated_medical_histories",
     )
+    history_completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the patient-level history form was last completed.",
+    )
+    history_skipped_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the first-visit history form was skipped.",
+    )
+    history_skipped_by = models.ForeignKey(
+        "accounts.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="skipped_medical_histories",
+    )
 
     class Meta:
         db_table = "medical_history"

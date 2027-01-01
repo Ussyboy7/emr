@@ -22,6 +22,7 @@ import { openMediaInNewTab } from '@/lib/media-url';
 import { referralStatusLabel, getStatusBadgeClass } from '@/lib/referrals/referral-helpers';
 import type { AnnualCheckup } from '@/lib/services/annual-checkup-service';
 import type { ClinicalDocumentType } from '@/lib/services/patient-service';
+import { medicalHistorySummaryFromRecord } from '@/lib/clinical-overview-utils';
 import { pharmacyService } from '@/lib/services';
 
 type PatientStockUsage = {
@@ -165,6 +166,10 @@ export function PatientHistoryTabs({
   const fetched = usePatientHistory(initialData ? null : patientId);
   const data = initialData ?? fetched.data;
   const loading = fetched.loading;
+  const historySummary = useMemo(
+    () => medicalHistorySummaryFromRecord(data.medicalHistory),
+    [data.medicalHistory],
+  );
 
   const [stockUsages, setStockUsages] = useState<PatientStockUsage[]>([]);
   const [stockUsageLoading, setStockUsageLoading] = useState(false);
@@ -210,10 +215,23 @@ export function PatientHistoryTabs({
   // --- Pagination ---
   const [consultationsPage, setConsultationsPage] = useState(1);
   const [consultationsPerPage, setConsultationsPerPage] = useState(10);
-  const totalConsultationPages = Math.ceil(data.consultations.length / consultationsPerPage);
-  const paginatedConsultations = data.consultations.slice(
-    (consultationsPage - 1) * consultationsPerPage,
-    consultationsPage * consultationsPerPage
+  const [consultationSortOrder, setConsultationSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const sortedConsultations = useMemo(() => {
+    const rows = [...data.consultations];
+    rows.sort((a: any, b: any) => {
+      const aTime = new Date(a.started_at || a.created_at || 0).getTime() || 0;
+      const bTime = new Date(b.started_at || b.created_at || 0).getTime() || 0;
+      return consultationSortOrder === 'oldest' ? aTime - bTime : bTime - aTime;
+    });
+    return rows;
+  }, [data.consultations, consultationSortOrder]);
+  const totalConsultationPages = Math.ceil(sortedConsultations.length / consultationsPerPage);
+  const safeConsultationsPage = totalConsultationPages > 0
+    ? Math.min(consultationsPage, totalConsultationPages)
+    : 1;
+  const paginatedConsultations = sortedConsultations.slice(
+    (safeConsultationsPage - 1) * consultationsPerPage,
+    safeConsultationsPage * consultationsPerPage
   );
   const [viewingCertId, setViewingCertId] = useState<number | null>(null);
   const [localTab, setLocalTab] = useState(defaultTab);
@@ -378,15 +396,15 @@ export function PatientHistoryTabs({
               {data.visits.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-8">No visit records found</p>
               ) : (
-                <div className="border rounded-lg overflow-hidden">
+                <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th className="px-4 py-2 text-left font-medium">Date</th>
-                        <th className="px-4 py-2 text-left font-medium">Type</th>
-                        <th className="px-4 py-2 text-left font-medium">Clinics</th>
-                        <th className="px-4 py-2 text-left font-medium">Status</th>
-                        <th className="px-4 py-2 text-center font-medium">Action</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Type</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Clinics</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                        <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -427,16 +445,16 @@ export function PatientHistoryTabs({
                   ) : null}
                 </div>
               ) : (
-                <div className="border rounded-lg overflow-hidden">
+                <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th className="px-4 py-2 text-left font-medium">Date</th>
-                        <th className="px-4 py-2 text-left font-medium">Programme</th>
-                        <th className="px-4 py-2 text-left font-medium">Doctor</th>
-                        <th className="px-4 py-2 text-left font-medium">Outcome</th>
-                        <th className="px-4 py-2 text-left font-medium">Status</th>
-                        <th className="px-4 py-2 text-center font-medium">Action</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Programme</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Doctor</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Outcome</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                        <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -490,15 +508,47 @@ export function PatientHistoryTabs({
               <p className="text-sm text-muted-foreground text-center py-8">No consultation records found</p>
             ) : (
               <>
-                <div className="border rounded-lg overflow-hidden">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    {consultationSortOrder === 'oldest'
+                      ? 'Showing first visit first.'
+                      : 'Showing latest consultation first.'}
+                  </p>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant={consultationSortOrder === 'newest' ? 'secondary' : 'ghost'}
+                      size="sm"
+                      onClick={() => {
+                        setConsultationSortOrder('newest');
+                        setConsultationsPage(1);
+                      }}
+                    >
+                      Latest first
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={consultationSortOrder === 'oldest' ? 'secondary' : 'ghost'}
+                      size="sm"
+                      onClick={() => {
+                        setConsultationSortOrder('oldest');
+                        setConsultationsPage(1);
+                      }}
+                      title="Show the oldest consultation first"
+                    >
+                      First visit
+                    </Button>
+                  </div>
+                </div>
+                <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th className="px-4 py-2 text-left font-medium">Date</th>
-                        <th className="px-4 py-2 text-left font-medium">Doctor</th>
-                        <th className="px-4 py-2 text-left font-medium">Location</th>
-                        <th className="px-4 py-2 text-left font-medium">Clinic</th>
-                        <th className="px-4 py-2 text-center font-medium">Action</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Doctor</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Clinic</th>
+                        <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -518,14 +568,20 @@ export function PatientHistoryTabs({
                     </tbody>
                   </table>
                 </div>
-                <StandardPagination
-                  currentPage={consultationsPage}
-                  totalItems={data.consultations.length}
-                  itemsPerPage={consultationsPerPage}
-                  onPageChange={setConsultationsPage}
-                  onItemsPerPageChange={setConsultationsPerPage}
-                  itemName="consultations"
-                />
+                {totalConsultationPages > 1 ? (
+                  <StandardPagination
+                    currentPage={safeConsultationsPage}
+                    totalItems={sortedConsultations.length}
+                    itemsPerPage={consultationsPerPage}
+                    onPageChange={setConsultationsPage}
+                    onItemsPerPageChange={setConsultationsPerPage}
+                    itemName="consultations"
+                  />
+                ) : (
+                  <p className="text-sm text-muted-foreground border-t border-border/60 pt-3 mt-3">
+                    Showing all {sortedConsultations.length} consultation{sortedConsultations.length === 1 ? '' : 's'}
+                  </p>
+                )}
               </>
             )}
           </TabsContent>
@@ -541,15 +597,15 @@ export function PatientHistoryTabs({
               <p className="text-xs text-muted-foreground mb-3">
                 Tests with results entered or verified only — pending orders are not listed here.
               </p>
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Date</th>
-                      <th className="px-4 py-2 text-left font-medium">Test</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-left font-medium">Status</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Test</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -587,15 +643,15 @@ export function PatientHistoryTabs({
             {data.imagingOrders.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">No imaging results found</p>
             ) : (
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Date</th>
-                      <th className="px-4 py-2 text-left font-medium">Procedure</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-left font-medium">Status</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Procedure</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -627,15 +683,15 @@ export function PatientHistoryTabs({
             {data.prescriptions.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">No prescriptions found</p>
             ) : (
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Date</th>
-                      <th className="px-4 py-2 text-left font-medium">Doctor</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-left font-medium">Status</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Doctor</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -684,14 +740,14 @@ export function PatientHistoryTabs({
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr className="text-left text-muted-foreground">
-                      <th className="px-4 py-2 font-medium">Date</th>
-                      <th className="px-4 py-2 font-medium">Drug</th>
-                      <th className="px-4 py-2 font-medium">Batch</th>
-                      <th className="px-4 py-2 font-medium text-right">Used</th>
-                      <th className="px-4 py-2 font-medium text-right">Wasted</th>
-                      <th className="px-4 py-2 font-medium">Wastage reason</th>
-                      <th className="px-4 py-2 font-medium">Procedure</th>
-                      <th className="px-4 py-2 font-medium">Given by</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Drug</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Batch</th>
+                      <th scope="col" className="px-4 py-2 font-medium text-right">Used</th>
+                      <th scope="col" className="px-4 py-2 font-medium text-right">Wasted</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Wastage reason</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Procedure</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Given by</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -727,14 +783,14 @@ export function PatientHistoryTabs({
             {data.vitals.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">No vitals recorded</p>
             ) : (
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Date</th>
-                      <th className="px-4 py-2 text-left font-medium">Recorded By</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Recorded By</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -761,15 +817,15 @@ export function PatientHistoryTabs({
             {data.physioOrders.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">No physiotherapy orders found</p>
             ) : (
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Date</th>
-                      <th className="px-4 py-2 text-left font-medium">Diagnosis</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-left font-medium">Status</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Diagnosis</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -803,15 +859,15 @@ export function PatientHistoryTabs({
             {data.eyeOrders.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">No eye care orders found</p>
             ) : (
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Date</th>
-                      <th className="px-4 py-2 text-left font-medium">Diagnosis</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-left font-medium">Status</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Diagnosis</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -843,17 +899,17 @@ export function PatientHistoryTabs({
             {data.wardAdmissions.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-8">No ward admissions found</p>
             ) : (
-              <div className="border rounded-lg overflow-hidden">
+              <div className="border rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="px-4 py-2 text-left font-medium">Admitted</th>
-                      <th className="px-4 py-2 text-left font-medium">Ward</th>
-                      <th className="px-4 py-2 text-left font-medium">Diagnosis</th>
-                      <th className="px-4 py-2 text-left font-medium">Location</th>
-                      <th className="px-4 py-2 text-left font-medium">Days</th>
-                      <th className="px-4 py-2 text-left font-medium">Status</th>
-                      <th className="px-4 py-2 text-center font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Admitted</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Ward</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Diagnosis</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Days</th>
+                      <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -901,14 +957,14 @@ export function PatientHistoryTabs({
               {data.certificates.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-8">No medical certificates found</p>
               ) : (
-                <div className="border rounded-lg overflow-hidden">
+                <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th className="px-4 py-2 text-left font-medium">Issued</th>
-                        <th className="px-4 py-2 text-left font-medium">Purpose</th>
-                        <th className="px-4 py-2 text-left font-medium">Validity</th>
-                        <th className="px-4 py-2 text-center font-medium">Action</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Issued</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Purpose</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Validity</th>
+                        <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -956,28 +1012,46 @@ export function PatientHistoryTabs({
                       <FolderOpen className="h-4 w-4 mr-2" />
                       Bulk scan
                     </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={openAddDocument}>
-                      <Plus className="h-4 w-4 mr-2" />
-                      Add document
-                    </Button>
+                    {(data.clinicalDocuments?.length ?? 0) > 0 ? (
+                      <Button type="button" size="sm" variant="outline" onClick={openAddDocument}>
+                        <Plus className="h-4 w-4 mr-2" />
+                        Add document
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               ) : null}
               {(data.clinicalDocuments?.length ?? 0) === 0 ? (
-                <p className="text-sm text-muted-foreground text-center py-8">
-                  No scanned or external documents yet
-                </p>
+                <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed px-4 py-10 text-center">
+                  <div className="rounded-full bg-muted p-3">
+                    <FolderOpen className="h-6 w-6 text-muted-foreground" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">No documents uploaded</p>
+                    <p className="max-w-md text-xs text-muted-foreground">
+                      {allowDocumentActions
+                        ? 'Add scanned reports, external lab or radiology results, or referral letters.'
+                        : 'Medical Records adds scanned reports, external results, and referral letters here.'}
+                    </p>
+                  </div>
+                  {allowDocumentActions ? (
+                    <Button type="button" size="sm" variant="outline" onClick={openAddDocument}>
+                      <Plus className="h-4 w-4 mr-2" />
+                      Add document
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
-                <div className="border rounded-lg overflow-hidden">
+                <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th className="px-4 py-2 text-left font-medium">Date</th>
-                        <th className="px-4 py-2 text-left font-medium">Type</th>
-                        <th className="px-4 py-2 text-left font-medium">Source</th>
-                        <th className="px-4 py-2 text-left font-medium">Title / facility</th>
-                        <th className="px-4 py-2 text-left font-medium">Uploaded by</th>
-                        <th className="px-4 py-2 text-center font-medium">Action</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Type</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Source</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Title / facility</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Uploaded by</th>
+                        <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -1036,18 +1110,18 @@ export function PatientHistoryTabs({
               {data.referrals.length === 0 ? (
                 <p className="text-sm text-muted-foreground text-center py-8">No referrals found</p>
               ) : (
-                <div className="border rounded-lg overflow-hidden">
+                <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th className="px-4 py-2 text-left font-medium">Date</th>
-                        <th className="px-4 py-2 text-left font-medium">Facility</th>
-                        <th className="px-4 py-2 text-left font-medium">Specialty</th>
-                        <th className="px-4 py-2 text-left font-medium">Status</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Facility</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Specialty</th>
+                        <th scope="col" className="px-4 py-2 text-left font-medium">Status</th>
                         {allowDocumentActions ? (
-                          <th className="px-4 py-2 text-center font-medium">Return doc</th>
+                          <th scope="col" className="px-4 py-2 text-center font-medium">Return doc</th>
                         ) : null}
-                        <th className="px-4 py-2 text-center font-medium">Action</th>
+                        <th scope="col" className="px-4 py-2 text-center font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y">
@@ -1087,12 +1161,12 @@ export function PatientHistoryTabs({
             <TabsContent value="background" className="mt-4">
               {backgroundExtra}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Card className={data.medicalHistory?.allergies?.length ? 'border-red-200 dark:border-red-800' : ''}>
+                <Card className={historySummary.allergies.length ? 'border-red-200 dark:border-red-800' : ''}>
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Allergies</CardTitle></CardHeader>
                   <CardContent>
-                    {data.medicalHistory?.allergies?.length > 0 ? (
+                    {historySummary.allergies.length > 0 ? (
                       <div className="flex flex-wrap gap-1">
-                        {data.medicalHistory.allergies.map((a: string, i: number) => (
+                        {historySummary.allergies.map((a, i) => (
                           <Badge key={i} className="bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400">{a}</Badge>
                         ))}
                       </div>
@@ -1101,12 +1175,12 @@ export function PatientHistoryTabs({
                     )}
                   </CardContent>
                 </Card>
-                <Card className={data.medicalHistory?.chronic_conditions?.length ? 'border-amber-200 dark:border-amber-800' : ''}>
+                <Card className={historySummary.chronicConditions.length ? 'border-amber-200 dark:border-amber-800' : ''}>
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Chronic Conditions</CardTitle></CardHeader>
                   <CardContent>
-                    {data.medicalHistory?.chronic_conditions?.length > 0 ? (
+                    {historySummary.chronicConditions.length > 0 ? (
                       <ul className="text-sm space-y-1">
-                        {data.medicalHistory.chronic_conditions.map((c: string, i: number) => (
+                        {historySummary.chronicConditions.map((c, i) => (
                           <li key={i} className="flex items-center gap-2"><AlertTriangle className="h-3 w-3 text-amber-500" />{c}</li>
                         ))}
                       </ul>
@@ -1118,13 +1192,13 @@ export function PatientHistoryTabs({
                 <Card>
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Surgical History</CardTitle></CardHeader>
                   <CardContent>
-                    <p className="text-sm">{data.medicalHistory?.surgical_history || 'None reported'}</p>
+                    <p className="text-sm">{historySummary.surgicalHistory.length ? historySummary.surgicalHistory.join('; ') : 'None reported'}</p>
                   </CardContent>
                 </Card>
                 <Card>
                   <CardHeader className="pb-2"><CardTitle className="text-sm">Family History</CardTitle></CardHeader>
                   <CardContent>
-                    <p className="text-sm">{data.medicalHistory?.family_history || 'None reported'}</p>
+                    <p className="text-sm">{historySummary.familyHistory.length ? historySummary.familyHistory.join('; ') : 'None reported'}</p>
                   </CardContent>
                 </Card>
                 <Card className="md:col-span-2">
@@ -1133,24 +1207,30 @@ export function PatientHistoryTabs({
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                       <div>
                         <p className="text-xs text-muted-foreground">Smoking</p>
-                        <p className="font-medium">{data.medicalHistory?.smoking_status || '—'}</p>
+                        <p className="font-medium">{historySummary.socialHistory.smoking || '—'}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">Alcohol</p>
-                        <p className="font-medium">{data.medicalHistory?.alcohol_consumption || '—'}</p>
+                        <p className="font-medium">{historySummary.socialHistory.alcohol || '—'}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">Exercise</p>
-                        <p className="font-medium">{data.medicalHistory?.exercise_frequency || '—'}</p>
+                        <p className="font-medium">{historySummary.socialHistory.exercise || '—'}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">Occupation</p>
-                        <p className="font-medium">{data.medicalHistory?.occupation || '—'}</p>
+                        <p className="font-medium">{historySummary.socialHistory.occupation || '—'}</p>
                       </div>
                     </div>
                   </CardContent>
                 </Card>
               </div>
+              {historySummary.hasHistory && historySummary.updatedAt ? (
+                <p className="text-xs text-muted-foreground mt-4">
+                  Last updated {formatDate(historySummary.updatedAt)}
+                  {historySummary.updatedByName ? ` by ${historySummary.updatedByName}` : ''}
+                </p>
+              ) : null}
             </TabsContent>
           )}
         </Tabs>

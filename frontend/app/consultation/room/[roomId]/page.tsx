@@ -92,7 +92,11 @@ import {
   loadConsultationReportSession,
   type ConsultationReportSession,
 } from '@/lib/consultation-report';
-import type { PatientHistoryData } from '@/lib/clinical-overview-utils';
+import {
+  medicalHistorySummaryFromRecord,
+  type PatientHistoryData,
+} from '@/lib/clinical-overview-utils';
+import { resolvePatientNumericId } from '@/lib/utils/patient-id';
 
 interface LabTestResult {
   id: number;
@@ -257,7 +261,10 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
     },
   });
   const [showEditMedicalHistory, setShowEditMedicalHistory] = useState(false);
+  const [historyDialogMode, setHistoryDialogMode] = useState<'first_visit' | 'update'>('update');
   const [loadingMedicalHistory, setLoadingMedicalHistory] = useState(false);
+  const historyDialogActionRef = useRef(false);
+  const historyPromptedForPatientRef = useRef<string | null>(null);
   const [wardAdmissions, setWardAdmissions] = useState<WardAdmission[]>([]);
   const [patientHistorySnapshot, setPatientHistorySnapshot] = useState<PatientHistoryData | null>(null);
   const { applyPatientOverview, loadPatientOverview } = useConsultationRoomPatientOverview({
@@ -266,6 +273,50 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
     setMedicalHistory,
     setCurrentPatient,
   });
+
+  const openHistoryDialog = useCallback((mode: 'first_visit' | 'update') => {
+    historyDialogActionRef.current = false;
+    setHistoryDialogMode(mode);
+    setShowEditMedicalHistory(true);
+  }, []);
+
+  const skipHistoryForCurrentPatient = useCallback(async () => {
+    if (!currentPatient) return;
+    const numericPatientId = await resolvePatientNumericId(
+      currentPatient.patientId || currentPatient.id,
+    );
+    await patientService.skipPatientHistory(numericPatientId);
+    historyDialogActionRef.current = true;
+    await loadPatientOverview(numericPatientId);
+    toast.success('History skipped. You can update it later.');
+  }, [currentPatient, loadPatientOverview]);
+
+  const handleHistorySaved = useCallback(async () => {
+    historyDialogActionRef.current = true;
+    if (!currentPatient) return;
+    const numericPatientId = await resolvePatientNumericId(
+      currentPatient.patientId || currentPatient.id,
+    );
+    await loadPatientOverview(numericPatientId);
+  }, [currentPatient, loadPatientOverview]);
+
+  const handleHistoryDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        setShowEditMedicalHistory(true);
+        return;
+      }
+      setShowEditMedicalHistory(false);
+      if (historyDialogMode === 'first_visit' && !historyDialogActionRef.current) {
+        void skipHistoryForCurrentPatient().catch((err) => {
+          console.error('Failed to skip medical history:', err);
+          historyDialogActionRef.current = false;
+          toast.error('Failed to save skip. The form may show again next visit.');
+        });
+      }
+    },
+    [historyDialogMode, skipHistoryForCurrentPatient],
+  );
 
   // Function to open physio order dialog and load sessions
   const openPhysioOrderDialog = async (order: any) => {
@@ -411,6 +462,38 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
     pausedSessionsCount: pausedSessions.length,
     resetFollowUpFields,
   });
+
+  useEffect(() => {
+    if (!sessionActive || !currentPatient || !patientHistorySnapshot) return;
+    const promptKey = `${sessionId ?? 'none'}:${currentPatient.id}:${currentPatient.visitId}`;
+    if (historyPromptedForPatientRef.current === promptKey) return;
+
+    const record = patientHistorySnapshot.medicalHistory as Record<string, unknown> | null | undefined;
+    if (!record) return;
+
+    const summary = medicalHistorySummaryFromRecord(record);
+    if (summary.completedAt || summary.skippedAt || summary.hasHistory) {
+      historyPromptedForPatientRef.current = promptKey;
+      return;
+    }
+
+    const visits = patientHistorySnapshot.visits || [];
+    if (visits.length === 0) {
+      historyPromptedForPatientRef.current = promptKey;
+      return;
+    }
+    const currentVisitId = String(currentPatient.visitId ?? '');
+    const priorVisits = currentVisitId
+      ? visits.filter((visit: any) => String(visit?.id ?? '') !== currentVisitId)
+      : visits.slice(1);
+    if (priorVisits.length > 0) {
+      historyPromptedForPatientRef.current = promptKey;
+      return;
+    }
+
+    historyPromptedForPatientRef.current = promptKey;
+    openHistoryDialog('first_visit');
+  }, [sessionActive, sessionId, currentPatient, patientHistorySnapshot, openHistoryDialog]);
 
   const bumpReferralHistory = useCallback(() => {
     setHistoryReloadToken((n) => n + 1);
@@ -1303,6 +1386,9 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
             sessionId={sessionId}
             currentPatient={currentPatient}
             onSessionUpdated={(session) => setSelectedSession(session as ExtendedConsultationSession)}
+            medicalHistoryRecord={patientHistorySnapshot?.medicalHistory}
+            onEditMedicalHistory={() => openHistoryDialog('update')}
+            loadingMedicalHistory={loadingMedicalHistory}
           />
 
           <ConsultationRoomPrescriptionsTab
@@ -1401,7 +1487,7 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
             }}
             onViewReferral={(r) => r?.id != null && openReferralView(Number(r.id))}
             onReferralUpdated={bumpReferralHistory}
-            onEditMedicalHistory={() => setShowEditMedicalHistory(true)}
+            onEditMedicalHistory={() => openHistoryDialog('update')}
           />
 
         </Tabs>
@@ -1478,12 +1564,14 @@ export default function RoomPage({ params }: { params: Promise<{ roomId: string 
 
         <ConsultationRoomEditMedicalHistoryDialog
           open={showEditMedicalHistory}
-          onOpenChange={setShowEditMedicalHistory}
+          onOpenChange={handleHistoryDialogOpenChange}
           currentPatient={currentPatient}
           medicalHistory={medicalHistory}
           setMedicalHistory={setMedicalHistory}
           loadingMedicalHistory={loadingMedicalHistory}
-          setLoadingMedicalHistory={setLoadingMedicalHistory}
+          mode={historyDialogMode}
+          onSaved={handleHistorySaved}
+          onSkip={skipHistoryForCurrentPatient}
         />
       </div>
 

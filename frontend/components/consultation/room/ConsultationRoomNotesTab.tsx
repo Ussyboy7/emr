@@ -12,6 +12,7 @@ import type { SessionMedicalNotes } from '@/lib/consultation/room-session-restor
 import type { ConsultationRoomPatient } from '@/lib/consultation/room-types';
 import type { PresentingComplaintCategory } from '@/lib/constants/presenting-complaints';
 import { consultationService, type Diagnosis } from '@/lib/services';
+import { PatientMedicalHistorySummary } from '@/components/consultation/room/PatientMedicalHistorySummary';
 import { Plus, Save, Search, Stethoscope, X } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -30,6 +31,9 @@ export type ConsultationRoomNotesTabProps = {
   sessionId: number | null;
   currentPatient: ConsultationRoomPatient | null;
   onSessionUpdated: (session: unknown) => void;
+  medicalHistoryRecord?: unknown;
+  onEditMedicalHistory?: () => void;
+  loadingMedicalHistory?: boolean;
 };
 
 export function ConsultationRoomNotesTab({
@@ -47,6 +51,9 @@ export function ConsultationRoomNotesTab({
   sessionId,
   currentPatient,
   onSessionUpdated,
+  medicalHistoryRecord,
+  onEditMedicalHistory,
+  loadingMedicalHistory = false,
 }: ConsultationRoomNotesTabProps) {
   const handleSaveMedicalNotes = async () => {
     if (!sessionId) {
@@ -97,11 +104,18 @@ export function ConsultationRoomNotesTab({
   };
 
   return (
-    <TabsContent value="notes">
+    <TabsContent value="notes" className="space-y-4">
+      {onEditMedicalHistory ? (
+        <PatientMedicalHistorySummary
+          record={medicalHistoryRecord}
+          onUpdate={onEditMedicalHistory}
+          loading={loadingMedicalHistory}
+        />
+      ) : null}
       <Card>
         <CardHeader>
           <CardTitle>Medical Notes</CardTitle>
-          <CardDescription>Document the consultation findings and plan</CardDescription>
+          <CardDescription>Document this visit's findings and plan</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">

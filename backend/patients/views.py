@@ -810,14 +810,39 @@ class PatientViewSet(FacilityScopedMixin, viewsets.ModelViewSet):
     @extend_schema(tags=["Patients"], summary="Update history", description="Update medical history for a patient.")
     @action(detail=True, methods=['patch'])
     def update_history(self, request, pk=None):
-        """Update medical history for a patient."""
+        """Save the patient-level medical history record."""
         patient = self.get_object()
         history, created = MedicalHistory.objects.get_or_create(patient=patient)
         serializer = MedicalHistorySerializer(history, data=request.data, partial=True)
         if serializer.is_valid():
-            serializer.save(updated_by=request.user)
+            history = serializer.save(
+                updated_by=request.user,
+                history_completed_at=timezone.now(),
+                history_skipped_at=None,
+                history_skipped_by=None,
+            )
+            allergies = serializer.validated_data.get('allergies')
+            if allergies is not None:
+                if isinstance(allergies, list):
+                    allergies_text = ", ".join(
+                        str(item).strip() for item in allergies if str(item).strip()
+                    )
+                else:
+                    allergies_text = str(allergies).strip()
+                Patient.objects.filter(pk=patient.pk).update(allergies=allergies_text)
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    @extend_schema(tags=["Patients"], summary="Skip history", description="Skip the first-visit medical history form for a patient.")
+    @action(detail=True, methods=['post'], url_path='skip-history')
+    def skip_history(self, request, pk=None):
+        """Mark the first-visit history form as skipped so it is shown only once."""
+        patient = self.get_object()
+        history, created = MedicalHistory.objects.get_or_create(patient=patient)
+        history.history_skipped_at = timezone.now()
+        history.history_skipped_by = request.user
+        history.save(update_fields=['history_skipped_at', 'history_skipped_by'])
+        return Response(MedicalHistorySerializer(history).data)
 
     @extend_schema(tags=["Patients"], summary="Promote", description="Promote a Staff employee to Officer with a new personal number.")
     @action(detail=True, methods=['patch'], url_path='promote')

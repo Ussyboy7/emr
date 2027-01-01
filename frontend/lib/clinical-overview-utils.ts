@@ -182,6 +182,126 @@ export function mapClinicalOverviewToPatientHistory(
   };
 }
 
+function normalizeHistoryList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const row = item as Record<string, unknown>;
+          return String(row.name ?? row.label ?? row.value ?? '').trim();
+        }
+        return item == null ? '' : String(item).trim();
+      })
+      .filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+export type MedicalHistorySummary = {
+  allergies: string[];
+  chronicConditions: string[];
+  surgicalHistory: string[];
+  familyHistory: string[];
+  socialHistory: { smoking: string; alcohol: string; exercise: string; occupation: string };
+  hasHistory: boolean;
+  updatedAt: string | null;
+  updatedByName: string | null;
+  completedAt: string | null;
+  skippedAt: string | null;
+};
+
+export function medicalHistorySummaryFromRecord(record: any | null | undefined): MedicalHistorySummary {
+  const empty: MedicalHistorySummary = {
+    allergies: [],
+    chronicConditions: [],
+    surgicalHistory: [],
+    familyHistory: [],
+    socialHistory: { smoking: '', alcohol: '', exercise: '', occupation: '' },
+    hasHistory: false,
+    updatedAt: null,
+    updatedByName: null,
+    completedAt: null,
+    skippedAt: null,
+  };
+  if (!record || typeof record !== 'object') return empty;
+
+  const allergies = normalizeHistoryList(record.allergies);
+  const chronicConditions = Array.isArray(record.diagnoses)
+    ? record.diagnoses
+        .map((dx: any) => {
+          if (!dx) return '';
+          if (typeof dx === 'string') return dx.trim();
+          const name = String(dx.name || dx.code || '').trim();
+          const status = String(dx.status || '').trim();
+          if (!name) return '';
+          return status ? `${name} (${status})` : name;
+        })
+        .filter(Boolean)
+    : normalizeHistoryList(record.chronic_conditions);
+
+  const surgicalHistory = Array.isArray(record.surgical_history)
+    ? record.surgical_history
+        .map((item: any) => {
+          if (!item) return '';
+          if (typeof item === 'string') return item.trim();
+          const procedure = String(item.procedure || item.name || '').trim();
+          if (!procedure) return '';
+          const date = String(item.date || '').trim();
+          const hospital = String(item.hospital || '').trim();
+          return [procedure, date, hospital].filter(Boolean).join(' — ');
+        })
+        .filter(Boolean)
+    : normalizeHistoryList(record.surgical_history);
+
+  const familyHistory = Array.isArray(record.family_history)
+    ? record.family_history
+        .map((item: any) => {
+          if (!item) return '';
+          if (typeof item === 'string') return item.trim();
+          const relation = String(item.relation || '').trim();
+          const condition = String(item.condition || item.name || '').trim();
+          if (!condition) return '';
+          return relation ? `${relation}: ${condition}` : condition;
+        })
+        .filter(Boolean)
+    : normalizeHistoryList(record.family_history);
+
+  const social = record.social_history && typeof record.social_history === 'object'
+    ? record.social_history
+    : {};
+  const socialHistory = {
+    smoking: String(social.smoking ?? record.smoking_status ?? '').trim(),
+    alcohol: String(social.alcohol ?? record.alcohol_consumption ?? '').trim(),
+    exercise: String(social.exercise ?? record.exercise_frequency ?? '').trim(),
+    occupation: String(social.occupation ?? record.occupation ?? '').trim(),
+  };
+
+  const hasHistory = Boolean(
+    allergies.length ||
+    chronicConditions.length ||
+    surgicalHistory.length ||
+    familyHistory.length ||
+    Object.values(socialHistory).some((value) => value.length > 0),
+  );
+
+  return {
+    allergies,
+    chronicConditions,
+    surgicalHistory,
+    familyHistory,
+    socialHistory,
+    hasHistory,
+    updatedAt: record.updated_at || null,
+    updatedByName: record.updated_by_name || null,
+    completedAt: record.history_completed_at || null,
+    skippedAt: record.history_skipped_at || null,
+  };
+}
+
 export function medicalHistoryFormFromRecord(record: any | null | undefined) {
   const empty = {
     allergies: [] as string[],
@@ -198,7 +318,7 @@ export function medicalHistoryFormFromRecord(record: any | null | undefined) {
   };
   if (!record) return empty;
   return {
-    allergies: Array.isArray(record.allergies) ? record.allergies : [],
+    allergies: normalizeHistoryList(record.allergies),
     diagnoses: Array.isArray(record.diagnoses) ? record.diagnoses : [],
     surgicalHistory: Array.isArray(record.surgical_history) ? record.surgical_history : [],
     familyHistory: Array.isArray(record.family_history) ? record.family_history : [],
