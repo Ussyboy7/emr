@@ -9,6 +9,7 @@ import {
   Calendar, TestTube, ScanLine, Pill, Heart,
   Activity, Building2, ClipboardList, ChevronLeft, ChevronRight,
   Loader2, AlertTriangle, FileText, Share2, User, Eye, ClipboardCheck, FolderOpen, Plus,
+  ArrowDown, ArrowUp,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatDisplayDate } from '@/lib/dates';
@@ -508,43 +509,41 @@ export function PatientHistoryTabs({
               <p className="text-sm text-muted-foreground text-center py-8">No consultation records found</p>
             ) : (
               <>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-muted-foreground">
-                    {consultationSortOrder === 'oldest'
-                      ? 'Showing first visit first.'
-                      : 'Showing latest consultation first.'}
-                  </p>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant={consultationSortOrder === 'newest' ? 'secondary' : 'ghost'}
-                      size="sm"
-                      onClick={() => {
-                        setConsultationSortOrder('newest');
-                        setConsultationsPage(1);
-                      }}
-                    >
-                      Latest first
-                    </Button>
-                    <Button
-                      type="button"
-                      variant={consultationSortOrder === 'oldest' ? 'secondary' : 'ghost'}
-                      size="sm"
-                      onClick={() => {
-                        setConsultationSortOrder('oldest');
-                        setConsultationsPage(1);
-                      }}
-                      title="Show the oldest consultation first"
-                    >
-                      First visit
-                    </Button>
-                  </div>
-                </div>
                 <div className="border rounded-lg overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/50">
                       <tr>
-                        <th scope="col" className="px-4 py-2 text-left font-medium">Date</th>
+                        <th
+                          scope="col"
+                          className="px-4 py-2 text-left font-medium"
+                          aria-sort={consultationSortOrder === 'oldest' ? 'ascending' : 'descending'}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConsultationSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'));
+                              setConsultationsPage(1);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-sm font-medium hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            title={
+                              consultationSortOrder === 'oldest'
+                                ? 'Sorted earliest first. Click to show latest first.'
+                                : 'Sorted latest first. Click to show earliest first.'
+                            }
+                            aria-label={
+                              consultationSortOrder === 'oldest'
+                                ? 'Sort by date, latest first'
+                                : 'Sort by date, earliest first'
+                            }
+                          >
+                            Date
+                            {consultationSortOrder === 'oldest' ? (
+                              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+                        </th>
                         <th scope="col" className="px-4 py-2 text-left font-medium">Doctor</th>
                         <th scope="col" className="px-4 py-2 text-left font-medium">Location</th>
                         <th scope="col" className="px-4 py-2 text-left font-medium">Clinic</th>
